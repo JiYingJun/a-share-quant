@@ -9,7 +9,10 @@ venv/
 *.parquet
 *.csv
 
-# 数据目录
+# 例外：主日线数据文件（脚本输入，需入库）
+!A股日线_2024-09-24_至今_不复权.parquet
+
+# 数据目录（按日拆分文件、分析结果等，均由主文件重新生成）
 a_share_daily_by_date/
 a_share_data/
 track_pool_v2/
