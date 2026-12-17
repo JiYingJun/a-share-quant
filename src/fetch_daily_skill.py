@@ -33,8 +33,26 @@ SEED_PARQUET = PROJECT_ROOT / "data" / "raw" / "A股日线_2024-09-24_至今_不
 KEEP_COLS = [
     "date", "code", "open", "high", "low", "close", "preclose",
     "volume", "amount", "turn", "tradestatus", "pctChg", "isST",
+    "high_pct", "low_pct", "limit_ratio",
 ]
-NUM_COLS = ["open", "high", "low", "close", "preclose", "volume", "amount", "turn", "pctChg"]
+NUM_COLS = [
+    "open", "high", "low", "close", "preclose", "volume", "amount", "turn", "pctChg",
+    "high_pct", "low_pct", "limit_ratio",
+]
+
+# 涨停比例规则（与 build_index.add_limit_ratio 一致），下载时即计算好派生列，
+# 供跟踪池/周期池直接判定涨停，不必依赖调用方再补数据。
+def _limit_ratio_vector(codes: pd.Series, dates: pd.Series, is_st: pd.Series) -> np.ndarray:
+    ratio = np.full(len(codes), 0.10, dtype=float)
+    c = codes.astype(str)
+    ratio[c.str.startswith("bj.").to_numpy()] = 0.30
+    ratio[c.str.startswith(("sz.30", "sh.688")).to_numpy()] = 0.20
+    st = is_st.astype(str).eq("1").to_numpy()
+    if st.any():
+        d = pd.to_datetime(dates).to_numpy()
+        st_change = np.datetime64("2026-07-06")
+        ratio[st] = np.where(d[st] >= st_change, 0.10, 0.05)
+    return ratio
 
 TENCENT_KLINE = "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get"
 UA = {"User-Agent": "Mozilla/5.0"}
@@ -122,7 +140,13 @@ def _finish_schema(df: pd.DataFrame, std_code: str, start: str, end: str | None)
     if "isST" not in df.columns:
         df["isST"] = "0"
     for col in NUM_COLS:
-        df[col] = pd.to_numeric(df[col], errors="coerce")
+        if col in df.columns:
+            df[col] = pd.to_numeric(df[col], errors="coerce")
+
+    # 派生列：涨停比例、盘中最高/最低相对前收涨跌幅（供跟踪池直接判定）
+    df["limit_ratio"] = _limit_ratio_vector(df["code"], df["date"], df["isST"])
+    df["high_pct"] = (df["high"] / df["preclose"] - 1) * 100
+    df["low_pct"] = (df["low"] / df["preclose"] - 1) * 100
 
     df = df[(df["date"] >= pd.Timestamp(start)) &
             (end is None or df["date"] <= pd.Timestamp(end))].reset_index(drop=True)
