@@ -28,9 +28,13 @@ import pandas as pd
 try:
     from .build_index import PROJECT_ROOT, load_daily, locate_input
     from .build_cycles import add_flag_columns
+    from .kline_desc import describe
+    from .kline_color import color_of
 except ImportError:  # 脚本方式运行：python src/track_pool.py
     from build_index import PROJECT_ROOT, load_daily, locate_input
     from build_cycles import add_flag_columns
+    from kline_desc import describe
+    from kline_color import color_of
 
 DEFAULT_OUTPUT_ROOT = PROJECT_ROOT / "tracking_pool"
 DEFAULT_POOL_WINDOW = 5
@@ -45,11 +49,12 @@ SUMMARY_COLUMNS = [
 
 TRACK_COLUMNS = [
     "date", "code", "days_since_entry",
-    "open", "high", "low", "close", "preclose", "volume", "amount", "turn",
+    "open", "high", "low", "close", "preClose", "volume", "amount", "turn",
     "pctChg", "cum_pct_from_entry_prev",
     "close_limit_up", "ever_limit_up", "close_limit_down", "ever_limit_down",
     "one_word_up", "one_word_down", "limit_up_streak",
-    "pattern_desc", "is_entry", "is_exit",
+    "volume_ratio", "limit_up_price", "limit_down_price", "board_streak",
+    "pattern_desc", "color_code", "is_entry", "is_exit",
     "entry_date", "exit_date", "entry_prev_close", "stop_price",
 ]
 
@@ -116,6 +121,26 @@ def find_exit(signal: np.ndarray, close: np.ndarray, entry_idx: int,
     return n - 1, "未出池(数据末日)"
 
 
+def _row_desc(row) -> str:
+    """按 kline_desc 规则生成单日形态描述。"""
+    board = "首板" if (row.get("board_streak") or 0) <= 1 else f"{int(row['board_streak'])}板"
+    return describe(
+        open=row["open"], close=row["close"], high=row["high"], low=row["low"],
+        prev_close=row["preClose"], limit_up=row["limit_up_price"],
+        limit_down=row["limit_down_price"], volume_ratio=row["volume_ratio"],
+        streak=int(row.get("board_streak") or 1), board=board,
+    ).text
+
+
+def _row_color(row) -> str:
+    """按 kline_color 规则生成单日颜色代号。"""
+    return color_of(
+        open=row["open"], high=row["high"], low=row["low"], close=row["close"],
+        prev_close=row["preClose"], limit_up=row["limit_up_price"],
+        limit_down=row["limit_down_price"], tradestatus=row["tradestatus"],
+    ).code
+
+
 def build_track_for_code(code: str, g: pd.DataFrame, args: argparse.Namespace):
     """对单只股票生成所有跟踪周期。"""
     g = g.sort_values("date").reset_index(drop=True)
@@ -161,7 +186,9 @@ def build_track_for_code(code: str, g: pd.DataFrame, args: argparse.Namespace):
             streak = streak + 1 if v else 0
             seg.iloc[i, seg.columns.get_loc("limit_up_streak")] = streak
 
-        seg["pattern_desc"] = ""  # 形态描述留空，待规则补充
+        # 逐日形态描述（kline_desc.describe）与标色（kline_color.color_of）
+        seg["pattern_desc"] = seg.apply(_row_desc, axis=1)
+        seg["color_code"] = seg.apply(_row_color, axis=1)
         seg["is_entry"] = seg["days_since_entry"] == 0
         seg["is_exit"] = seg["days_since_entry"] == len(seg) - 1
         seg["entry_date"] = g.iloc[t]["date"]
@@ -201,6 +228,19 @@ def build(args: argparse.Namespace) -> None:
     df = df[df["code"].str.startswith(("sh.6", "sz.0", "sz.3"))].copy()
     df = add_flag_columns(df, args.tol, pd.Timestamp(args.st_change_date))
     df = df.sort_values(["code", "date"]).reset_index(drop=True)
+
+    # 形态描述所需派生字段：量比(当日量/前5日均量)、涨停价、跌停价、全局连板数
+    df["volume_ratio"] = (
+        df.groupby("code")["volume"]
+          .transform(lambda s: s / s.shift(1).rolling(5, min_periods=1).mean())
+    )
+    ratio = df["limit_ratio"] if "limit_ratio" in df.columns else 0.10
+    df["limit_up_price"] = (df["preClose"] * (1 + ratio)).round(2)
+    df["limit_down_price"] = (df["preClose"] * (1 - ratio)).round(2)
+    df["board_streak"] = (
+        df.groupby("code")["close_limit_up"]
+          .transform(lambda s: s.groupby((~s).cumsum()).cumsum())
+    )
 
     output_root: Path = args.output_root.resolve()
     by_code_dir = output_root / "by_code"
