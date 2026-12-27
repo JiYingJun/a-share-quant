@@ -70,6 +70,13 @@ td.is-exit{box-shadow:inset -3px 0 0 #5b8dbd}
               background:#fff;color:#263445;padding:1px 2px}
 .legend{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0 0;font-size:11px;color:#66788a}
 .legend span{border-radius:3px;padding:1px 6px}
+td.desc.has-reason{cursor:pointer;text-decoration:underline dotted #8a5a1a;text-underline-offset:2px}
+#tip{position:fixed;z-index:60;display:none;max-width:340px;min-width:210px;
+     background:#fff;border:1px solid #c4d1de;border-radius:6px;padding:9px 11px;
+     box-shadow:0 6px 20px rgba(20,40,60,.18);font-size:12px;line-height:1.5;color:#22303e}
+#tip .tip-head{font-weight:700;border-bottom:1px solid #e5ebf1;padding-bottom:5px;margin-bottom:6px}
+#tip .tip-label{color:#7b8b9c;margin-top:4px}
+#tip .tip-reason{font-weight:600;color:#8a3c00;white-space:pre-wrap}
 #msg{padding:24px;color:#a33;font-size:14px}
 </style>
 </head>
@@ -89,8 +96,9 @@ td.is-exit{box-shadow:inset -3px 0 0 #5b8dbd}
 </header>
 <div class="legend" id="legend"></div>
 <div class="wrap" id="wrap"><div id="msg">加载数据中…</div></div>
+<div id="tip"></div>
 <script>
-let DATA=null, PICK={};
+let DATA=null, PICK={}, REASON={};
 const WD=['日','一','二','三','四','五','六'];
 const HEX={"o": "#ffb25e", "y": "#ffe9a6", "b": "#c3dcf2", "u": "#d3b9ee", "w": "#d6d6d6", "p": "#fad3d1", "g": "#dcecd0", "h": "#efeeec", "n": "#FFFFFF"}, FG={"o": "#4a2400", "y": "#6b4200", "b": "#1f4a73", "u": "#3d1b5e", "w": "#3a3a3a", "p": "#8a2b26", "g": "#3c6b22", "h": "#666666", "n": "#000000"}, BOLD=new Set(["o"]);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -137,8 +145,10 @@ function render(){
       const cell=c.days[d];
       if(!cell){body.push('<td class="cell desc blank"></td>');return;}
       const bg=HEX[cell.color]||'#FFFFFF', fg=FG[cell.color]||'#000000';
-      const cls='cell desc'+(d===c.entry_date?' is-entry':'')+(d===c.exit_date?' is-exit':'');
-      body.push('<td class="'+cls+'" style="background:'+bg+';color:'+fg+';'+
+      const cls='cell desc'+(d===c.entry_date?' is-entry':'')+(d===c.exit_date?' is-exit':'')+
+        (cell.reason?' has-reason':'');
+      body.push('<td class="'+cls+'"'+(cell.reason?' data-code="'+esc(s.code)+'" data-date="'+esc(d)+'"':'')+
+        ' style="background:'+bg+';color:'+fg+';'+
         (BOLD.has(cell.color)?'font-weight:700;':'')+'">'+esc(cell.desc)+'</td>');
     });
     body.push('<td class="col-total" rowspan="2"><span class="total-pct" style="color:'+
@@ -165,12 +175,36 @@ function render(){
   syncHScroll();
 }
 
+function hideTip(){document.getElementById('tip').style.display='none';}
+function showTip(ev){
+  const td=ev.target.closest('td.desc.has-reason');
+  if(!td){hideTip();return;}
+  const info=REASON[td.dataset.code+'|'+td.dataset.date]; if(!info)return;
+  let h='<div class="tip-head">'+esc(info.date)+' · '+esc(info.name)+' ('+esc(info.code)+')</div>';
+  if(info.reason) h+='<div class="tip-label">涨停原因（同花顺）</div><div class="tip-reason">'+esc(info.reason)+'</div>';
+  if(info.hybk) h+='<div class="tip-label">行业板块（东财）：'+esc(info.hybk)+'</div>';
+  const extra=[];
+  if(info.lbc!==undefined&&info.lbc!==null) extra.push('连板 '+info.lbc);
+  if(info.zbc!==undefined&&info.zbc!==null) extra.push('炸板 '+info.zbc);
+  if(info.zttj_days!==undefined&&info.zttj_ct!==undefined) extra.push(info.zttj_days+'天'+info.zttj_ct+'板');
+  if(info.zhangfu!==undefined&&info.zhangfu!==null) extra.push('涨幅 '+Number(info.zhangfu).toFixed(2)+'%');
+  if(extra.length) h+='<div class="tip-label">'+esc(extra.join(' · '))+'</div>';
+  const tip=document.getElementById('tip'); tip.innerHTML=h; tip.style.display='block';
+  const x=Math.min(ev.clientX+12, innerWidth-tip.offsetWidth-10);
+  const y=Math.min(ev.clientY+12, innerHeight-tip.offsetHeight-10);
+  tip.style.left=Math.max(6,x)+'px'; tip.style.top=Math.max(6,y)+'px';
+}
+
 fetch('./tracking_dashboard.json').then(r=>{if(!r.ok)throw new Error('HTTP '+r.status);return r.json();})
  .then(d=>{
-   DATA=d;
+   DATA=d; REASON={};
+   d.stocks.forEach(s=>s.cycles.forEach(c=>Object.keys(c.days).forEach(dt=>{
+     const cell=c.days[dt];
+     if(cell.reason) REASON[s.code+'|'+dt]=Object.assign({date:dt,name:s.name,code:s.code},cell.reason);
+   })));
    document.getElementById('meta').textContent=
      '区间 '+d.meta.data_start+' ~ '+d.meta.data_end+' · '+d.meta.stock_count+' 只股票 · '+
-     d.meta.cycle_count+' 个跟踪周期 · 生成于 '+d.meta.generated_at;
+     d.meta.cycle_count+' 个跟踪周期 · 涨停归因 '+d.meta.reason_hits+' 处 · 生成于 '+d.meta.generated_at;
    const names={o:'一字涨停',y:'涨停',b:'曾涨停',u:'跌停',w:'曾跌停',p:'阳线',g:'阴线',h:'停牌',n:'无数据'};
    document.getElementById('legend').innerHTML=Object.keys(names).map(k=>
      '<span style="background:'+HEX[k]+';color:'+FG[k]+'">'+names[k]+'</span>').join('');
@@ -193,6 +227,11 @@ document.getElementById('hscroll').addEventListener('scroll',()=>{
   const wrap=document.getElementById('wrap'), hs=document.getElementById('hscroll');
   if(wrap.scrollLeft!==hs.scrollLeft) wrap.scrollLeft=hs.scrollLeft;
 });
+document.getElementById('wrap').addEventListener('click',showTip);
+document.addEventListener('click',e=>{if(!e.target.closest('td.desc.has-reason'))hideTip();});
+document.addEventListener('keydown',e=>{if(e.key==='Escape')hideTip();});
+document.getElementById('wrap').addEventListener('scroll',hideTip);
+window.addEventListener('resize',hideTip);
 setZoom(100);
 </script>
 </body>

@@ -30,6 +30,7 @@ except ImportError:
 
 DEFAULT_OUTPUT_DIR = PROJECT_ROOT / "dashboard"
 DEFAULT_TRACKING_ROOT = PROJECT_ROOT / "tracking_pool"
+DEFAULT_REASONS_DIR = PROJECT_ROOT / "data" / "limit_reasons"
 DEFAULT_START_DATE = "2026-12-01"
 
 
@@ -37,6 +38,8 @@ def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description="生成独立跟踪池看板（HTML + 同目录 JSON）")
     p.add_argument("--input", type=Path, default=None, help="主日线 parquet")
     p.add_argument("--tracking-root", type=Path, default=DEFAULT_TRACKING_ROOT)
+    p.add_argument("--reasons-dir", type=Path, default=DEFAULT_REASONS_DIR,
+                   help="按日涨停原因 JSON 目录（src/fetch_limit_reasons.py 输出）")
     p.add_argument("--output-dir", type=Path, default=DEFAULT_OUTPUT_DIR)
     p.add_argument("--start-date", type=str, default=DEFAULT_START_DATE,
                    help="只看该日期及之后的跟踪周期与数据（默认 2026-12-01）")
@@ -76,8 +79,22 @@ def build_payload(args: argparse.Namespace) -> dict:
     if summary.empty:
         raise RuntimeError(f"{start} 至 {end} 没有跟踪周期，请先运行 python3 src/track_pool.py")
 
+    # 按日涨停原因（仅收盘涨停/曾涨停日挂接到对应单元格）
+    reasons: dict[tuple[str, str], dict] = {}
+    reasons_dir: Path = args.reasons_dir.resolve()
+    if reasons_dir.exists():
+        for fp in sorted(reasons_dir.glob("*.json")):
+            try:
+                obj = json.loads(fp.read_text(encoding="utf-8"))
+            except Exception:
+                continue
+            d = str(obj.get("date") or fp.stem)
+            for code, info in (obj.get("items") or {}).items():
+                reasons[(d, code)] = info
+
     by_code_dir = args.tracking_root / "by_code"
     records: dict[str, dict] = {}
+    reason_hits = 0
     for _, s in summary.sort_values(["code", "entry_date", "pool_id"]).iterrows():
         code = str(s["code"])
         fp = by_code_dir / str(s["file"])
@@ -89,11 +106,22 @@ def build_payload(args: argparse.Namespace) -> dict:
             d = str(r["date"])[:10]
             if d < start or d > end:
                 continue
-            days[d] = {
+            cell = {
                 "desc": "" if pd.isna(r.get("pattern_desc")) else str(r["pattern_desc"]),
                 "pct": _num(r.get("pctChg")),
                 "color": str(r.get("color_code") or "n"),
             }
+            is_limit = bool(r.get("close_limit_up")) or bool(r.get("ever_limit_up"))
+            if is_limit and (d, code) in reasons:
+                info = reasons[(d, code)]
+                if info.get("reason") or info.get("hybk"):
+                    cell["reason"] = {
+                        k: info.get(k) for k in
+                        ("reason", "hybk", "lbc", "zbc", "zttj_days", "zttj_ct", "zhangfu", "sources")
+                        if info.get(k) not in (None, "", [])
+                    }
+                    reason_hits += 1
+            days[d] = cell
         if not days:
             continue
         cycle = {
@@ -129,6 +157,7 @@ def build_payload(args: argparse.Namespace) -> dict:
             "dates": dates,
             "stock_count": len(stocks),
             "cycle_count": sum(len(s["cycles"]) for s in stocks),
+            "reason_hits": reason_hits,
             "color": {"HEX": HEX, "FG": FG, "BOLD": sorted(BOLD)},
         },
         "stocks": stocks,
@@ -207,6 +236,13 @@ td.is-exit{box-shadow:inset -3px 0 0 #5b8dbd}
               background:#fff;color:#263445;padding:1px 2px}
 .legend{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0 0;font-size:11px;color:#66788a}
 .legend span{border-radius:3px;padding:1px 6px}
+td.desc.has-reason{cursor:pointer;text-decoration:underline dotted #8a5a1a;text-underline-offset:2px}
+#tip{position:fixed;z-index:60;display:none;max-width:340px;min-width:210px;
+     background:#fff;border:1px solid #c4d1de;border-radius:6px;padding:9px 11px;
+     box-shadow:0 6px 20px rgba(20,40,60,.18);font-size:12px;line-height:1.5;color:#22303e}
+#tip .tip-head{font-weight:700;border-bottom:1px solid #e5ebf1;padding-bottom:5px;margin-bottom:6px}
+#tip .tip-label{color:#7b8b9c;margin-top:4px}
+#tip .tip-reason{font-weight:600;color:#8a3c00;white-space:pre-wrap}
 #msg{padding:24px;color:#a33;font-size:14px}
 </style>
 </head>
@@ -226,8 +262,9 @@ td.is-exit{box-shadow:inset -3px 0 0 #5b8dbd}
 </header>
 <div class="legend" id="legend"></div>
 <div class="wrap" id="wrap"><div id="msg">加载数据中…</div></div>
+<div id="tip"></div>
 <script>
-let DATA=null, PICK={};
+let DATA=null, PICK={}, REASON={};
 const WD=['日','一','二','三','四','五','六'];
 const HEX=__HEX__, FG=__FG__, BOLD=new Set(__BOLD__);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -274,8 +311,10 @@ function render(){
       const cell=c.days[d];
       if(!cell){body.push('<td class="cell desc blank"></td>');return;}
       const bg=HEX[cell.color]||'#FFFFFF', fg=FG[cell.color]||'#000000';
-      const cls='cell desc'+(d===c.entry_date?' is-entry':'')+(d===c.exit_date?' is-exit':'');
-      body.push('<td class="'+cls+'" style="background:'+bg+';color:'+fg+';'+
+      const cls='cell desc'+(d===c.entry_date?' is-entry':'')+(d===c.exit_date?' is-exit':'')+
+        (cell.reason?' has-reason':'');
+      body.push('<td class="'+cls+'"'+(cell.reason?' data-code="'+esc(s.code)+'" data-date="'+esc(d)+'"':'')+
+        ' style="background:'+bg+';color:'+fg+';'+
         (BOLD.has(cell.color)?'font-weight:700;':'')+'">'+esc(cell.desc)+'</td>');
     });
     body.push('<td class="col-total" rowspan="2"><span class="total-pct" style="color:'+
@@ -302,12 +341,36 @@ function render(){
   syncHScroll();
 }
 
+function hideTip(){document.getElementById('tip').style.display='none';}
+function showTip(ev){
+  const td=ev.target.closest('td.desc.has-reason');
+  if(!td){hideTip();return;}
+  const info=REASON[td.dataset.code+'|'+td.dataset.date]; if(!info)return;
+  let h='<div class="tip-head">'+esc(info.date)+' · '+esc(info.name)+' ('+esc(info.code)+')</div>';
+  if(info.reason) h+='<div class="tip-label">涨停原因（同花顺）</div><div class="tip-reason">'+esc(info.reason)+'</div>';
+  if(info.hybk) h+='<div class="tip-label">行业板块（东财）：'+esc(info.hybk)+'</div>';
+  const extra=[];
+  if(info.lbc!==undefined&&info.lbc!==null) extra.push('连板 '+info.lbc);
+  if(info.zbc!==undefined&&info.zbc!==null) extra.push('炸板 '+info.zbc);
+  if(info.zttj_days!==undefined&&info.zttj_ct!==undefined) extra.push(info.zttj_days+'天'+info.zttj_ct+'板');
+  if(info.zhangfu!==undefined&&info.zhangfu!==null) extra.push('涨幅 '+Number(info.zhangfu).toFixed(2)+'%');
+  if(extra.length) h+='<div class="tip-label">'+esc(extra.join(' · '))+'</div>';
+  const tip=document.getElementById('tip'); tip.innerHTML=h; tip.style.display='block';
+  const x=Math.min(ev.clientX+12, innerWidth-tip.offsetWidth-10);
+  const y=Math.min(ev.clientY+12, innerHeight-tip.offsetHeight-10);
+  tip.style.left=Math.max(6,x)+'px'; tip.style.top=Math.max(6,y)+'px';
+}
+
 fetch('./__JSON__').then(r=>{if(!r.ok)throw new Error('HTTP '+r.status);return r.json();})
  .then(d=>{
-   DATA=d;
+   DATA=d; REASON={};
+   d.stocks.forEach(s=>s.cycles.forEach(c=>Object.keys(c.days).forEach(dt=>{
+     const cell=c.days[dt];
+     if(cell.reason) REASON[s.code+'|'+dt]=Object.assign({date:dt,name:s.name,code:s.code},cell.reason);
+   })));
    document.getElementById('meta').textContent=
      '区间 '+d.meta.data_start+' ~ '+d.meta.data_end+' · '+d.meta.stock_count+' 只股票 · '+
-     d.meta.cycle_count+' 个跟踪周期 · 生成于 '+d.meta.generated_at;
+     d.meta.cycle_count+' 个跟踪周期 · 涨停归因 '+d.meta.reason_hits+' 处 · 生成于 '+d.meta.generated_at;
    const names={o:'一字涨停',y:'涨停',b:'曾涨停',u:'跌停',w:'曾跌停',p:'阳线',g:'阴线',h:'停牌',n:'无数据'};
    document.getElementById('legend').innerHTML=Object.keys(names).map(k=>
      '<span style="background:'+HEX[k]+';color:'+FG[k]+'">'+names[k]+'</span>').join('');
@@ -330,6 +393,11 @@ document.getElementById('hscroll').addEventListener('scroll',()=>{
   const wrap=document.getElementById('wrap'), hs=document.getElementById('hscroll');
   if(wrap.scrollLeft!==hs.scrollLeft) wrap.scrollLeft=hs.scrollLeft;
 });
+document.getElementById('wrap').addEventListener('click',showTip);
+document.addEventListener('click',e=>{if(!e.target.closest('td.desc.has-reason'))hideTip();});
+document.addEventListener('keydown',e=>{if(e.key==='Escape')hideTip();});
+document.getElementById('wrap').addEventListener('scroll',hideTip);
+window.addEventListener('resize',hideTip);
 setZoom(100);
 </script>
 </body>
@@ -363,7 +431,8 @@ def main() -> None:
     print(f"  JSON：{out_dir / json_name}")
     print(f"  区间 {payload['meta']['data_start']} ~ {payload['meta']['data_end']}，"
           f"交易日 {len(payload['meta']['dates'])}，"
-          f"股票 {payload['meta']['stock_count']} 只，跟踪周期 {payload['meta']['cycle_count']} 个")
+          f"股票 {payload['meta']['stock_count']} 只，跟踪周期 {payload['meta']['cycle_count']} 个，"
+          f"涨停归因 {payload['meta']['reason_hits']} 处")
 
 
 if __name__ == "__main__":
