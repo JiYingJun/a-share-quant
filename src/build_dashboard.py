@@ -470,6 +470,7 @@ function showTip(ev){
 
 let KSTATE=null;
 const MA_COLORS={5:'#e09a2b',10:'#357fb8',20:'#9b59b6'};
+const K_NAMES={o:'一字涨停',y:'涨停',b:'曾涨停',u:'跌停',w:'曾跌停',p:'阳线',g:'阴线',h:'停牌'};
 
 function fmtNum(v,digits){
   const d=digits===undefined?2:digits;
@@ -495,13 +496,15 @@ function openKline(code,poolId){
     ' · 区间涨跌 '+fmt(c.final_cum_pct)+' · 基准前收 '+c.entry_prev_close+
     ' · 共 '+(c.bars||[]).length+' 根（含起始日前一交易日）';
   document.getElementById('klegend').innerHTML=
-    '<span><i style="background:#d33a2c"></i>阳线（涨）</span>'+
-    '<span><i style="background:#2f8f46"></i>阴线（跌）</span>'+
+    Object.keys(K_NAMES).map(k=>'<span><span style="display:inline-block;width:10px;height:9px;'+
+      'border:1px solid '+FG[k]+';border-radius:2px;vertical-align:middle;margin-right:4px;background:'+
+      HEX[k]+'"></span>'+K_NAMES[k]+'</span>').join('')+
     '<span><i style="background:'+MA_COLORS[5]+'"></i>MA5</span>'+
     '<span><i style="background:'+MA_COLORS[10]+'"></i>MA10</span>'+
     '<span><i style="background:'+MA_COLORS[20]+'"></i>MA20</span>'+
     '<span><i style="background:#d98a2b"></i>入池日</span>'+
-    '<span><i style="background:#5b8dbd"></i>出池日</span>';
+    '<span><i style="background:#5b8dbd"></i>出池日</span>'+
+    '<span>成交量：红涨绿跌</span>';
   document.getElementById('kmodal').classList.add('open');
   hideKTip();
   requestAnimationFrame(drawKline);
@@ -567,11 +570,19 @@ function drawKline(){
   bars.forEach((b,i)=>{
     const o=b[1],h=b[2],l=b[3],cl=b[4];
     if([o,h,l,cl].some(x=>x===null||x===undefined||Number.isNaN(x))) return;
-    const col=cl>=o?'#d33a2c':'#2f8f46', x=px(i);
-    ctx.strokeStyle=col; ctx.lineWidth=1;
+    const cell=c.days[b[0]];
+    const code=(cell&&cell.color&&cell.color!=='n')?cell.color:(cl>=o?'p':'g');
+    const bg=HEX[code]||'#FFFFFF', fg=FG[code]||'#333333';
+    const x=px(i);
+    ctx.strokeStyle=fg; ctx.lineWidth=1.1;
     ctx.beginPath(); ctx.moveTo(x,py(h)); ctx.lineTo(x,py(l)); ctx.stroke();
-    const yo=py(o), yc=py(cl), top=Math.min(yo,yc), hgt=Math.max(1,Math.abs(yc-yo));
-    ctx.fillStyle=col; ctx.fillRect(x-cw/2, top, cw, hgt);
+    const yo=py(o), yc=py(cl);
+    const top=Math.min(yo,yc), hgt=Math.max(2,Math.abs(yc-yo));
+    ctx.fillStyle=bg; ctx.fillRect(x-cw/2, top, cw, hgt);
+    if(cw>=4){
+      ctx.strokeStyle=fg; ctx.lineWidth=1;
+      ctx.strokeRect(x-cw/2+0.5, top+0.5, Math.max(1,cw-1), Math.max(1,hgt-1));
+    }
   });
   [[5,6],[10,7],[20,8]].forEach(([n,idx])=>{
     ctx.strokeStyle=MA_COLORS[n]; ctx.lineWidth=1.4; ctx.beginPath();
