@@ -109,13 +109,29 @@ tbody tr.dragging td{opacity:.35}
 #khover{position:fixed;display:none;pointer-events:none;background:rgba(255,255,255,.97);
         border:1px solid #c4d1de;border-radius:5px;padding:7px 9px;font-size:11px;
         line-height:1.55;box-shadow:0 4px 14px rgba(20,40,60,.18);z-index:90}
+#upd-mask{position:fixed;inset:0;z-index:95;display:none;background:rgba(15,30,45,.45);
+          align-items:center;justify-content:center;padding:16px}
+#upd-mask.open{display:flex}
+.upd-box{background:#fff;border-radius:8px;padding:18px 20px 14px;width:min(500px,92vw);
+         box-shadow:0 12px 40px rgba(10,25,40,.35)}
+.upd-title{font-size:15px;font-weight:700;color:#1b2b3b;margin-bottom:8px}
+.upd-stage{font-size:13px;color:#22303e;font-weight:600}
+.upd-bar{height:12px;background:#e8eef5;border-radius:6px;overflow:hidden;margin:10px 0 8px}
+.upd-fill{height:100%;width:0;background:linear-gradient(90deg,#4d86bd,#6da9dd);transition:width .25s}
+.upd-msg{font-size:12px;color:#66788a;min-height:18px;word-break:break-all;line-height:1.5}
+.upd-actions{margin-top:10px;text-align:right}
+.upd-actions button{border:1px solid #c6d2de;background:#fff;border-radius:4px;padding:4px 12px;
+                   cursor:pointer;color:#22303e;font-size:12px}
+.upd-actions button:hover{background:#eef3f8}
 </style>
 </head>
 <body>
 <header>
   <h1>龙图腾</h1>
   <div class="meta" id="meta"></div>
+  <div class="meta" id="server-meta"></div>
   <div class="toolbar">
+    <button id="check-update" style="display:none" title="立即检查并更新数据">检查更新</button>
     <div class="date-range">起始日期
       <input type="date" id="start-date">
       <button data-range="30" title="从最新交易日往前共30个交易日">近30日</button>
@@ -148,8 +164,19 @@ tbody tr.dragging td{opacity:.35}
     <div class="kbody"><canvas id="kcanvas"></canvas><div id="khover"></div></div>
   </div>
 </div>
+<div id="upd-mask">
+  <div class="upd-box">
+    <div class="upd-title">数据更新</div>
+    <div class="upd-stage" id="upd-stage">正在检查更新…</div>
+    <div class="upd-bar"><div class="upd-fill" id="upd-fill"></div></div>
+    <div class="upd-msg" id="upd-msg"></div>
+    <div class="upd-actions"><button id="upd-close" style="display:none">关闭</button></div>
+  </div>
+</div>
 <script>
 let DATA=null, REASON={};
+const SERVER_MODE=(location.protocol==='http:'||location.protocol==='https:');
+let CUTOFF_DATE=null, SERVER_STATUS=null, POLL_TIMER=null, LOADED_VERSION=null;
 const INLINE_DATA=null;
 const WD=['日','一','二','三','四','五','六'];
 const HEX={"o": "#ffb25e", "y": "#ffe9a6", "b": "#c3dcf2", "u": "#d3b9ee", "w": "#d6d6d6", "p": "#fad3d1", "g": "#dcecd0", "h": "#efeeec", "n": "#FFFFFF"}, FG={"o": "#4a2400", "y": "#6b4200", "b": "#1f4a73", "u": "#3d1b5e", "w": "#3a3a3a", "p": "#8a2b26", "g": "#3c6b22", "h": "#666666", "n": "#000000"}, BOLD=new Set(["o"]);
@@ -172,9 +199,28 @@ function setZoom(pct){
   requestAnimationFrame(syncHScroll);
 }
 
+function clientCutoffDate(){
+  if(!DATA) return null;
+  const now=new Date();
+  const p=n=>String(n).padStart(2,'0');
+  const ymd=now.getFullYear()+'-'+p(now.getMonth()+1)+'-'+p(now.getDate());
+  const after16=now.getHours()>=16;
+  let c=null;
+  DATA.meta.dates.forEach(d=>{if(d<ymd||(d===ymd&&after16)) c=d;});
+  return c;
+}
+function effectiveCutoff(){return CUTOFF_DATE||clientCutoffDate();}
 function activeDates(){
   const start=document.getElementById('start-date').value;
-  return DATA.meta.dates.filter(d=>!start||d>=start);
+  const cut=effectiveCutoff();
+  return DATA.meta.dates.filter(d=>(!start||d>=start)&&(!cut||d<=cut));
+}
+function constrainStartDate(){
+  if(!DATA) return;
+  const sd=document.getElementById('start-date');
+  const cut=effectiveCutoff();
+  const last=cut||DATA.meta.dates[DATA.meta.dates.length-1];
+  if(last){sd.max=last; if(sd.value>last) sd.value=last;}
 }
 
 function render(){
@@ -591,6 +637,92 @@ function onDocMouseUp(e){
   }
 }
 
+function setServerMeta(t){
+  const el=document.getElementById('server-meta');
+  if(el) el.textContent=t||'';
+}
+function showUpdOverlay(st){
+  const mask=document.getElementById('upd-mask');
+  if(!mask) return;
+  if(st&&st.updating){
+    mask.classList.add('open');
+    const pct=Math.max(0,Math.min(100,Number(st.percent)||0));
+    document.getElementById('upd-fill').style.width=pct+'%';
+    document.getElementById('upd-stage').textContent='['+pct.toFixed(0)+'%] '+(st.stage||'更新中');
+    document.getElementById('upd-msg').textContent=st.message||'';
+    document.getElementById('upd-close').style.display='none';
+  }else if(st&&st.error){
+    mask.classList.add('open');
+    document.getElementById('upd-fill').style.width='100%';
+    document.getElementById('upd-stage').textContent='更新失败';
+    document.getElementById('upd-msg').textContent=st.error;
+    document.getElementById('upd-close').style.display='inline-block';
+  }else{
+    mask.classList.remove('open');
+  }
+}
+function updateServerMetaFromStatus(st){
+  if(!SERVER_MODE){
+    const cut=effectiveCutoff();
+    setServerMeta('离线模式：按当前时间显示截至 '+(cut||'-')+' 的数据');
+    return;
+  }
+  if(!st) return;
+  const cut=st.cutoff_date||effectiveCutoff()||'-';
+  if(st.updating){
+    setServerMeta('更新中 '+Math.round(Number(st.percent)||0)+'% · '+(st.stage||''));
+  }else if(st.error){
+    setServerMeta('更新异常：'+String(st.error).slice(0,80));
+  }else{
+    setServerMeta('可见截至 '+cut+' · 本地数据至 '+(st.data_end||'-')+
+      ' · 每日16:00自动更新'+(st.last_updated?' · 上次更新 '+st.last_updated.slice(5,16):''));
+  }
+}
+function schedulePoll(ms){
+  if(POLL_TIMER) clearTimeout(POLL_TIMER);
+  POLL_TIMER=setTimeout(pollServer,ms);
+}
+function triggerServerUpdate(){
+  if(!SERVER_MODE) return;
+  fetch('/api/update',{method:'POST'}).then(()=>schedulePoll(300)).catch(()=>{});
+}
+function reloadDataFromServer(){
+  fetch('./tracking_dashboard.json?t='+Date.now())
+   .then(r=>{if(!r.ok) throw new Error('HTTP '+r.status);return r.json();})
+   .then(d=>{
+     const oldStart=document.getElementById('start-date').value;
+     initData(d);
+     const sd=document.getElementById('start-date');
+     if(oldStart && d.meta.dates.includes(oldStart) && (!sd.max || oldStart<=sd.max)){
+       sd.value=oldStart; render();
+     }
+   }).catch(()=>{location.reload();});
+}
+function pollServer(){
+  if(!SERVER_MODE) return;
+  fetch('/api/status',{cache:'no-store'})
+   .then(r=>{if(!r.ok) throw new Error('HTTP '+r.status);return r.json();})
+   .then(st=>{
+     SERVER_STATUS=st;
+     if(LOADED_VERSION===null && st.data_version) LOADED_VERSION=st.data_version;
+     const newCut=st.cutoff_date||null;
+     if(newCut && newCut!==CUTOFF_DATE){
+       CUTOFF_DATE=newCut;
+       if(DATA){constrainStartDate(); render();}
+     }
+     updateServerMetaFromStatus(st);
+     showUpdOverlay(st);
+     if(!st.updating && LOADED_VERSION && st.data_version && st.data_version!==LOADED_VERSION){
+       LOADED_VERSION=st.data_version;
+       reloadDataFromServer();
+     }
+     if(!st.updating && !st.error && st.cutoff_date && st.data_end && st.cutoff_date>st.data_end){
+       triggerServerUpdate();
+     }
+     schedulePoll(st.updating?800:15000);
+   }).catch(()=>{schedulePoll(30000);});
+}
+
 function initData(d){
   DATA=d; REASON={};
   d.stocks.forEach(s=>s.cycles.forEach(c=>Object.keys(c.days).forEach(dt=>{
@@ -600,6 +732,7 @@ function initData(d){
   const sd=document.getElementById('start-date');
   sd.min=d.meta.dates[0]; sd.max=d.meta.dates[d.meta.dates.length-1];
   sd.value=d.meta.dates[Math.max(0,d.meta.dates.length-30)];  // 默认最新日前共30个交易日
+  constrainStartDate();
   document.getElementById('meta').textContent=
     '区间 '+d.meta.data_start+' ~ '+d.meta.data_end+' · '+d.meta.stock_count+' 只股票 · '+
     d.meta.cycle_count+' 个跟踪周期 · 涨停归因 '+d.meta.reason_hits+' 处 · 生成于 '+d.meta.generated_at;
@@ -625,7 +758,8 @@ function setStartDate(v){document.getElementById('start-date').value=v;hideTip()
 document.getElementById('start-date').addEventListener('change',e=>setStartDate(e.target.value));
 document.querySelectorAll('.date-range button[data-range]').forEach(b=>b.addEventListener('click',()=>{
   if(!DATA)return;
-  const ds=DATA.meta.dates, latest=ds[ds.length-1];
+  const cut=effectiveCutoff();
+  const ds=DATA.meta.dates.filter(d=>!cut||d<=cut), latest=ds[ds.length-1];
   let v;
   if(b.dataset.range==='30') v=ds[Math.max(0,ds.length-30)];
   else if(b.dataset.range==='month') v=latest.slice(0,7)+'-01';
@@ -671,6 +805,15 @@ document.addEventListener('keydown',e=>{if(e.key==='Escape'){hideTip();if(KSTATE
 document.getElementById('wrap').addEventListener('scroll',hideTip);
 window.addEventListener('resize',()=>{hideTip();if(KSTATE)drawKline();});
 setZoom(100);
+if(SERVER_MODE){
+  const btn=document.getElementById('check-update');
+  if(btn){btn.style.display='inline-block'; btn.addEventListener('click',triggerServerUpdate);}
+  const closeBtn=document.getElementById('upd-close');
+  if(closeBtn) closeBtn.addEventListener('click',()=>document.getElementById('upd-mask').classList.remove('open'));
+  pollServer();
+}else{
+  updateServerMetaFromStatus(null);
+}
 </script>
 </body>
 </html>
