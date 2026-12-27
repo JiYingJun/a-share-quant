@@ -80,7 +80,7 @@ def parse_args() -> argparse.Namespace:
 
 
 def compute_entry_mask(g: pd.DataFrame, pool_window: int, pool_threshold: int) -> np.ndarray:
-    """旧口径入池信号（供 src/entry_snapshot.py 兼容调用）：两连板 或 窗口内涨停 >= 阈值。"""
+    """旧口径入池信号：两连板 或 窗口内涨停 >= 阈值。"""
     lu = g["close_limit_up"].to_numpy(dtype=bool)
     n = len(lu)
 

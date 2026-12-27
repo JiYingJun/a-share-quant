@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""生成独立跟踪池看板（同目录 HTML + JSON）。
+"""生成独立跟踪池看板（单文件 HTML，数据内联，双击即可打开）。
 
 数据来源：主日线 parquet 与 src/track_pool.py 输出的 tracking_pool/。
 页面结构：
@@ -22,16 +22,53 @@ import pandas as pd
 try:
     from .build_index import PROJECT_ROOT, load_daily, locate_input
     from .kline_color import HEX, FG, BOLD
-    from .weekly_snapshot import fetch_names
 except ImportError:
     from build_index import PROJECT_ROOT, load_daily, locate_input
     from kline_color import HEX, FG, BOLD
-    from weekly_snapshot import fetch_names
 
 DEFAULT_OUTPUT_DIR = PROJECT_ROOT / "dashboard"
 DEFAULT_TRACKING_ROOT = PROJECT_ROOT / "tracking_pool"
 DEFAULT_REASONS_DIR = PROJECT_ROOT / "data" / "limit_reasons"
 DEFAULT_START_DATE = "2026-12-01"
+
+
+def fetch_names(codes: list[str]) -> dict[str, str]:
+    """批量取股票名称（腾讯行情）；失败返回空 dict。"""
+    if not codes:
+        return {}
+    try:
+        import requests
+        from .fetch_daily_skill import to_tencent_code
+    except ImportError:
+        from fetch_daily_skill import to_tencent_code
+    names: dict[str, str] = {}
+    # 单次查询代码过多会被行情接口拒绝，按 40 只分批
+    import time
+    for i in range(0, len(codes), 40):
+        chunk = codes[i:i + 40]
+        q = ",".join(to_tencent_code(c) for c in chunk)
+        for attempt in range(2):
+            try:
+                resp = requests.get(f"https://qt.gtimg.cn/q={q}",
+                                    headers={"User-Agent": "Mozilla/5.0"}, timeout=10)
+                for line in resp.content.decode("gbk", errors="ignore").strip().split(";"):
+                    if '"' not in line:
+                        continue
+                    v = line.split('"')[1].split("~")
+                    if len(v) < 3:
+                        continue
+                    raw = v[1].replace(" ", "").replace("XD", "").replace("XR", "").replace("DR", "")
+                    std = None
+                    digits = "".join(ch for ch in v[2] if ch.isdigit())
+                    if len(digits) == 6:
+                        std = ("sh." if digits.startswith(("6", "9")) else "sz.") + digits
+                    if std:
+                        names[std] = raw
+                break
+            except Exception:
+                time.sleep(0.3 * (attempt + 1))
+        time.sleep(0.08)
+    return names
 
 # 更新日志：按新增顺序追加（最新一条在末尾），版本号采用日期版本 vYYYY.MM.DD.N，
 # 同一天内每新增一个功能点 N 递增；新的一天从 .1 重新开始。
