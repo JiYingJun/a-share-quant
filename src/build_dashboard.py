@@ -276,6 +276,7 @@ td.desc.has-reason{cursor:pointer;text-decoration:underline dotted #8a5a1a;text-
 <div id="tip"></div>
 <script>
 let DATA=null, REASON={};
+const INLINE_DATA=__INLINE_DATA__;
 const WD=['日','一','二','三','四','五','六'];
 const HEX=__HEX__, FG=__FG__, BOLD=new Set(__BOLD__);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -372,27 +373,34 @@ function showTip(ev){
   tip.style.left=Math.max(6,x)+'px'; tip.style.top=Math.max(6,y)+'px';
 }
 
-fetch('./__JSON__').then(r=>{if(!r.ok)throw new Error('HTTP '+r.status);return r.json();})
- .then(d=>{
-   DATA=d; REASON={};
-   d.stocks.forEach(s=>s.cycles.forEach(c=>Object.keys(c.days).forEach(dt=>{
-     const cell=c.days[dt];
-     if(cell.reason) REASON[s.code+'|'+dt]=Object.assign({date:dt,name:s.name,code:s.code},cell.reason);
-   })));
-   const sd=document.getElementById('start-date');
-   sd.min=d.meta.dates[0]; sd.max=d.meta.dates[d.meta.dates.length-1];
-   sd.value=d.meta.dates[Math.max(0,d.meta.dates.length-30)];  // 默认最新日前共30个交易日
-   document.getElementById('meta').textContent=
-     '区间 '+d.meta.data_start+' ~ '+d.meta.data_end+' · '+d.meta.stock_count+' 只股票 · '+
-     d.meta.cycle_count+' 个跟踪周期 · 涨停归因 '+d.meta.reason_hits+' 处 · 生成于 '+d.meta.generated_at;
-   const names={o:'一字涨停',y:'涨停',b:'曾涨停',u:'跌停',w:'曾跌停',p:'阳线',g:'阴线',h:'停牌',n:'无数据'};
-   document.getElementById('legend').innerHTML=Object.keys(names).map(k=>
-     '<span style="background:'+HEX[k]+';color:'+FG[k]+'">'+names[k]+'</span>').join('');
-   render();
- }).catch(err=>{
-   document.getElementById('msg').innerHTML='加载 __JSON__ 失败：'+esc(err.message)+
-     '<br>本页面需与 JSON 同目录并通过本地 HTTP 服务打开，例如：<code>python3 -m http.server 8080</code>';
- });
+function initData(d){
+  DATA=d; REASON={};
+  d.stocks.forEach(s=>s.cycles.forEach(c=>Object.keys(c.days).forEach(dt=>{
+    const cell=c.days[dt];
+    if(cell.reason) REASON[s.code+'|'+dt]=Object.assign({date:dt,name:s.name,code:s.code},cell.reason);
+  })));
+  const sd=document.getElementById('start-date');
+  sd.min=d.meta.dates[0]; sd.max=d.meta.dates[d.meta.dates.length-1];
+  sd.value=d.meta.dates[Math.max(0,d.meta.dates.length-30)];  // 默认最新日前共30个交易日
+  document.getElementById('meta').textContent=
+    '区间 '+d.meta.data_start+' ~ '+d.meta.data_end+' · '+d.meta.stock_count+' 只股票 · '+
+    d.meta.cycle_count+' 个跟踪周期 · 涨停归因 '+d.meta.reason_hits+' 处 · 生成于 '+d.meta.generated_at;
+  const names={o:'一字涨停',y:'涨停',b:'曾涨停',u:'跌停',w:'曾跌停',p:'阳线',g:'阴线',h:'停牌',n:'无数据'};
+  document.getElementById('legend').innerHTML=Object.keys(names).map(k=>
+    '<span style="background:'+HEX[k]+';color:'+FG[k]+'">'+names[k]+'</span>').join('');
+  render();
+}
+
+if(INLINE_DATA){
+  initData(INLINE_DATA);
+}else{
+  fetch('./__JSON__').then(r=>{if(!r.ok)throw new Error('HTTP '+r.status);return r.json();})
+   .then(initData).catch(err=>{
+     document.getElementById('msg').innerHTML='加载 __JSON__ 失败：'+esc(err.message)+
+       '<br>本页面需与 JSON 同目录并通过本地 HTTP 服务打开，例如：<code>python3 -m http.server 8080</code>'+
+       '<br>或直接双击打开单文件版 __STANDALONE__';
+   });
+}
 
 function setStartDate(v){document.getElementById('start-date').value=v;hideTip();render();}
 document.getElementById('start-date').addEventListener('change',e=>setStartDate(e.target.value));
@@ -430,15 +438,26 @@ setZoom(100);
 """
 
 
-def build_html(payload: dict, json_name: str) -> str:
+def build_html(payload: dict, json_name: str, inline_data: str = "null",
+               standalone_name: str = "") -> str:
     meta = payload["meta"]
     title = f"{meta['data_start']}_{meta['data_end']}"
     return (HTML_TEMPLATE
             .replace("__TITLE__", html.escape(title))
             .replace("__JSON__", html.escape(json_name))
+            .replace("__STANDALONE__", html.escape(standalone_name))
             .replace("__HEX__", json.dumps(meta["color"]["HEX"], ensure_ascii=False))
             .replace("__FG__", json.dumps(meta["color"]["FG"], ensure_ascii=False))
-            .replace("__BOLD__", json.dumps(meta["color"]["BOLD"], ensure_ascii=False)))
+            .replace("__BOLD__", json.dumps(meta["color"]["BOLD"], ensure_ascii=False))
+            .replace("__INLINE_DATA__", inline_data))
+
+
+def build_standalone_html(payload: dict, json_name: str, standalone_name: str) -> str:
+    inline = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+    inline = (inline.replace("</", "<\\/")
+                    .replace("\u2028", "\\u2028")
+                    .replace("\u2029", "\\u2029"))
+    return build_html(payload, json_name, inline_data=inline, standalone_name=standalone_name)
 
 
 def main() -> None:
@@ -448,12 +467,17 @@ def main() -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
     json_name = f"{args.stem}.json"
     html_name = f"{args.stem}.html"
+    standalone_name = f"{args.stem}_standalone.html"
     (out_dir / json_name).write_text(
         json.dumps(payload, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
-    (out_dir / html_name).write_text(build_html(payload, json_name), encoding="utf-8")
+    (out_dir / html_name).write_text(
+        build_html(payload, json_name, standalone_name=standalone_name), encoding="utf-8")
+    (out_dir / standalone_name).write_text(
+        build_standalone_html(payload, json_name, standalone_name), encoding="utf-8")
     print(f"输出目录：{out_dir}")
     print(f"  HTML：{out_dir / html_name}")
     print(f"  JSON：{out_dir / json_name}")
+    print(f"  单文件版：{out_dir / standalone_name}（双击即可打开）")
     print(f"  区间 {payload['meta']['data_start']} ~ {payload['meta']['data_end']}，"
           f"交易日 {len(payload['meta']['dates'])}，"
           f"股票 {payload['meta']['stock_count']} 只，跟踪周期 {payload['meta']['cycle_count']} 个，"

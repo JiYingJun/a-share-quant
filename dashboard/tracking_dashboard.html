@@ -110,6 +110,7 @@ td.desc.has-reason{cursor:pointer;text-decoration:underline dotted #8a5a1a;text-
 <div id="tip"></div>
 <script>
 let DATA=null, REASON={};
+const INLINE_DATA=null;
 const WD=['日','一','二','三','四','五','六'];
 const HEX={"o": "#ffb25e", "y": "#ffe9a6", "b": "#c3dcf2", "u": "#d3b9ee", "w": "#d6d6d6", "p": "#fad3d1", "g": "#dcecd0", "h": "#efeeec", "n": "#FFFFFF"}, FG={"o": "#4a2400", "y": "#6b4200", "b": "#1f4a73", "u": "#3d1b5e", "w": "#3a3a3a", "p": "#8a2b26", "g": "#3c6b22", "h": "#666666", "n": "#000000"}, BOLD=new Set(["o"]);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -206,27 +207,34 @@ function showTip(ev){
   tip.style.left=Math.max(6,x)+'px'; tip.style.top=Math.max(6,y)+'px';
 }
 
-fetch('./tracking_dashboard.json').then(r=>{if(!r.ok)throw new Error('HTTP '+r.status);return r.json();})
- .then(d=>{
-   DATA=d; REASON={};
-   d.stocks.forEach(s=>s.cycles.forEach(c=>Object.keys(c.days).forEach(dt=>{
-     const cell=c.days[dt];
-     if(cell.reason) REASON[s.code+'|'+dt]=Object.assign({date:dt,name:s.name,code:s.code},cell.reason);
-   })));
-   const sd=document.getElementById('start-date');
-   sd.min=d.meta.dates[0]; sd.max=d.meta.dates[d.meta.dates.length-1];
-   sd.value=d.meta.dates[Math.max(0,d.meta.dates.length-30)];  // 默认最新日前共30个交易日
-   document.getElementById('meta').textContent=
-     '区间 '+d.meta.data_start+' ~ '+d.meta.data_end+' · '+d.meta.stock_count+' 只股票 · '+
-     d.meta.cycle_count+' 个跟踪周期 · 涨停归因 '+d.meta.reason_hits+' 处 · 生成于 '+d.meta.generated_at;
-   const names={o:'一字涨停',y:'涨停',b:'曾涨停',u:'跌停',w:'曾跌停',p:'阳线',g:'阴线',h:'停牌',n:'无数据'};
-   document.getElementById('legend').innerHTML=Object.keys(names).map(k=>
-     '<span style="background:'+HEX[k]+';color:'+FG[k]+'">'+names[k]+'</span>').join('');
-   render();
- }).catch(err=>{
-   document.getElementById('msg').innerHTML='加载 tracking_dashboard.json 失败：'+esc(err.message)+
-     '<br>本页面需与 JSON 同目录并通过本地 HTTP 服务打开，例如：<code>python3 -m http.server 8080</code>';
- });
+function initData(d){
+  DATA=d; REASON={};
+  d.stocks.forEach(s=>s.cycles.forEach(c=>Object.keys(c.days).forEach(dt=>{
+    const cell=c.days[dt];
+    if(cell.reason) REASON[s.code+'|'+dt]=Object.assign({date:dt,name:s.name,code:s.code},cell.reason);
+  })));
+  const sd=document.getElementById('start-date');
+  sd.min=d.meta.dates[0]; sd.max=d.meta.dates[d.meta.dates.length-1];
+  sd.value=d.meta.dates[Math.max(0,d.meta.dates.length-30)];  // 默认最新日前共30个交易日
+  document.getElementById('meta').textContent=
+    '区间 '+d.meta.data_start+' ~ '+d.meta.data_end+' · '+d.meta.stock_count+' 只股票 · '+
+    d.meta.cycle_count+' 个跟踪周期 · 涨停归因 '+d.meta.reason_hits+' 处 · 生成于 '+d.meta.generated_at;
+  const names={o:'一字涨停',y:'涨停',b:'曾涨停',u:'跌停',w:'曾跌停',p:'阳线',g:'阴线',h:'停牌',n:'无数据'};
+  document.getElementById('legend').innerHTML=Object.keys(names).map(k=>
+    '<span style="background:'+HEX[k]+';color:'+FG[k]+'">'+names[k]+'</span>').join('');
+  render();
+}
+
+if(INLINE_DATA){
+  initData(INLINE_DATA);
+}else{
+  fetch('./tracking_dashboard.json').then(r=>{if(!r.ok)throw new Error('HTTP '+r.status);return r.json();})
+   .then(initData).catch(err=>{
+     document.getElementById('msg').innerHTML='加载 tracking_dashboard.json 失败：'+esc(err.message)+
+       '<br>本页面需与 JSON 同目录并通过本地 HTTP 服务打开，例如：<code>python3 -m http.server 8080</code>'+
+       '<br>或直接双击打开单文件版 tracking_dashboard_standalone.html';
+   });
+}
 
 function setStartDate(v){document.getElementById('start-date').value=v;hideTip();render();}
 document.getElementById('start-date').addEventListener('change',e=>setStartDate(e.target.value));
