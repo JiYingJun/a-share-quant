@@ -58,26 +58,33 @@ def fetch_names(codes: list[str]) -> dict[str, str]:
         from .fetch_daily_skill import to_tencent_code
     except ImportError:
         from fetch_daily_skill import to_tencent_code
-    q = ",".join(to_tencent_code(c) for c in codes)
     names: dict[str, str] = {}
-    try:
-        resp = requests.get(f"https://qt.gtimg.cn/q={q}",
-                            headers={"User-Agent": "Mozilla/5.0"}, timeout=10)
-        for line in resp.content.decode("gbk", errors="ignore").strip().split(";"):
-            if '"' not in line:
-                continue
-            v = line.split('"')[1].split("~")
-            if len(v) < 3:
-                continue
-            raw = v[1].replace(" ", "").replace("XD", "").replace("XR", "").replace("DR", "")
-            std = None
-            digits = "".join(ch for ch in v[2] if ch.isdigit())
-            if len(digits) == 6:
-                std = ("sh." if digits.startswith(("6", "9")) else "sz.") + digits
-            if std:
-                names[std] = raw
-    except Exception:
-        pass
+    # 单次查询代码过多会被行情接口拒绝，按 60 只分批
+    import time
+    for i in range(0, len(codes), 40):
+        chunk = codes[i:i + 40]
+        q = ",".join(to_tencent_code(c) for c in chunk)
+        for attempt in range(2):
+            try:
+                resp = requests.get(f"https://qt.gtimg.cn/q={q}",
+                                    headers={"User-Agent": "Mozilla/5.0"}, timeout=10)
+                for line in resp.content.decode("gbk", errors="ignore").strip().split(";"):
+                    if '"' not in line:
+                        continue
+                    v = line.split('"')[1].split("~")
+                    if len(v) < 3:
+                        continue
+                    raw = v[1].replace(" ", "").replace("XD", "").replace("XR", "").replace("DR", "")
+                    std = None
+                    digits = "".join(ch for ch in v[2] if ch.isdigit())
+                    if len(digits) == 6:
+                        std = ("sh." if digits.startswith(("6", "9")) else "sz.") + digits
+                    if std:
+                        names[std] = raw
+                break
+            except Exception:
+                time.sleep(0.3 * (attempt + 1))
+        time.sleep(0.08)
     return names
 
 
