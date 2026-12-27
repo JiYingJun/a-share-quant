@@ -74,18 +74,20 @@ def add_flag_columns(df: pd.DataFrame, tol: float, st_change_date: pd.Timestamp)
         df["high_pct"] = pct
         df["low_pct"] = pct
 
-    limit_pct = df["limit_ratio"] * 100
     trading = df["tradestatus"] == "1"
 
-    df["ever_limit_up"] = (df["high_pct"] >= limit_pct - tol) & trading
-    df["ever_limit_down"] = (df["low_pct"] <= -(limit_pct - tol)) & trading
-    df["close_limit_up"] = (pct >= limit_pct - tol) & trading
-    df["close_limit_down"] = (pct <= -(limit_pct - tol)) & trading
-
-    same_ohlc = (opn == high) & (high == low) & (low == df["close"])
+    # 涨跌停价按分四舍五入后比较，容差与 kline_color / kline_desc 的半分钱一致。
+    # 百分比容差会漏判边界（如 preClose=27.83 跌停价 25.05，low=25.05 却 low_pct=-9.989%）。
     up_price = (preclose * (1 + df["limit_ratio"])).round(2)
     down_price = (preclose * (1 - df["limit_ratio"])).round(2)
-    price_tol = 0.011
+    price_tol = 0.005
+
+    df["ever_limit_up"] = (high >= up_price - price_tol) & trading
+    df["ever_limit_down"] = (low <= down_price + price_tol) & trading
+    df["close_limit_up"] = (df["close"] >= up_price - price_tol) & trading
+    df["close_limit_down"] = (df["close"] <= down_price + price_tol) & trading
+
+    same_ohlc = (opn == high) & (high == low) & (low == df["close"])
     df["one_word_up"] = same_ohlc & (df["close"] >= up_price - price_tol) & trading
     df["one_word_down"] = same_ohlc & (df["close"] <= down_price + price_tol) & trading
 
