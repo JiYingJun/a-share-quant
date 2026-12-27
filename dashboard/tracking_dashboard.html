@@ -8,7 +8,7 @@
 :root{
   --col-w:136px;
   --font-size:12px;
-  --name-w:132px;
+  --name-w:150px;
   --total-w:176px;
   --border:#d8dde3;
   --head-bg:#263445;
@@ -84,6 +84,44 @@ td.desc.has-reason{cursor:pointer;text-decoration:underline dotted #8a5a1a;text-
 #msg{padding:24px;color:#a33;font-size:14px}
 tbody td.col-name.clickable{cursor:grab}
 tbody td.col-name.clickable:hover{background:#e3edf7}
+th.col-name .th-name{display:flex;flex-direction:column;align-items:center;gap:3px;line-height:1.15}
+.tag-filter-btn{font-size:10px;padding:1px 6px;border-radius:3px;border:1px solid #6c8ba8;
+                background:#31465c;color:#e8f0f7;cursor:pointer;white-space:nowrap;font-weight:400}
+.tag-filter-btn:hover{background:#3e5872}
+.tag-filter-btn.active{background:#d98a2b;border-color:#d98a2b;color:#fff;font-weight:700}
+.name-line{display:flex;align-items:center;gap:4px;flex-wrap:wrap;font-weight:700}
+.stock-name{line-height:1.25}
+.tag-btn{font-size:10px;line-height:1.2;padding:1px 5px;border-radius:8px;border:1px solid #b7c5d4;
+         background:#fff;color:#6b7b8c;cursor:pointer;white-space:nowrap;font-weight:400}
+.tag-btn:hover{border-color:#7f9ab4;color:#263445}
+.tag-btn.has-tag{font-weight:700}
+.tag-btn.tag-pre{background:#fde2e1;color:#8a2b26;border-color:#e2a39d}
+.tag-btn.tag-add{background:#fdebd6;color:#8a4b00;border-color:#e8bc85}
+.tag-btn.tag-switch{background:#f0e1f8;color:#5b2c7d;border-color:#c9a7df}
+.tag-btn.tag-follow{background:#eceff1;color:#4e5b66;border-color:#b8c2ca}
+.tag-btn.tag-arb{background:#dfefff;color:#1f4f85;border-color:#9cc0e3}
+.tag-btn.tag-custom{background:#dff3ef;color:#1d6455;border-color:#96cfc3}
+.tagpop{position:fixed;z-index:100;display:none;background:#fff;border:1px solid #c4d1de;
+        border-radius:6px;padding:8px;box-shadow:0 6px 20px rgba(20,40,60,.22);
+        font-size:12px;color:#22303e;min-width:160px;max-width:270px}
+.tagpop-title{font-weight:700;margin-bottom:6px;color:#1b2b3b}
+.tagpop-tip{font-size:10px;color:#7b8b9c;margin-top:5px;line-height:1.4}
+.tagpop-actions{margin-top:7px;text-align:right}
+.tagpop-actions button,.tagpick-foot button,.tagpick-custom button{border:1px solid #c6d2de;
+        background:#fff;border-radius:4px;padding:2px 8px;cursor:pointer;color:#22303e;font-size:11px}
+.tagpop-actions button:hover,.tagpick-foot button:hover,.tagpick-custom button:hover{background:#eef3f8}
+.tagopt{display:flex;align-items:center;gap:6px;padding:3px 2px;cursor:pointer;user-select:none}
+.tagopt input{accent-color:#3b6ea5}
+.tagpick-head{font-weight:700;margin-bottom:6px;color:#1b2b3b;line-height:1.4}
+.tagpick-opts{display:flex;flex-wrap:wrap;gap:5px;margin-bottom:7px}
+.tagopt-btn{border:1px solid #c6d2de;background:#fff;border-radius:11px;padding:2px 9px;
+            cursor:pointer;color:#263445;font-size:12px}
+.tagopt-btn:hover{background:#eef3f8}
+.tagopt-btn.selected{background:#d98a2b;border-color:#d98a2b;color:#fff;font-weight:700}
+.tagpick-custom{display:flex;gap:4px;margin-bottom:7px}
+.tagpick-custom input{flex:1;min-width:0;border:1px solid #c6d2de;border-radius:4px;padding:3px 6px;
+                      font-size:12px}
+.tagpick-foot{display:flex;justify-content:flex-end;gap:6px}
 tbody tr.dragging td{opacity:.35}
 #kdrop{position:fixed;height:3px;background:#d98a2b;border-radius:2px;display:none;
        z-index:75;pointer-events:none;box-shadow:0 0 0 1px rgba(255,255,255,.6)}
@@ -113,6 +151,10 @@ tbody tr.dragging td{opacity:.35}
 .cl-version{background:#eaf1f8;color:#2b5a88;border-radius:4px;padding:1px 7px;font-size:11px;
             font-weight:700;font-variant-numeric:tabular-nums}
 .cl-title{font-size:13px;font-weight:700;color:#1b2b3b}
+.cl-type{font-size:10px;border-radius:3px;padding:1px 6px;background:#eef4f9;color:#35587a;
+         border:1px solid #cdddea}
+.cl-desc{font-size:12px;color:#4c5d6e;line-height:1.65;margin:2px 0 4px}
+.cl-sub{font-size:11px;color:#7b8b9c;margin:4px 0 2px}
 .cl-ops{margin:0;padding-left:20px;color:#3d4d5d;font-size:12px;line-height:1.75}
 .cl-ops li{margin:2px 0}
 .kmodal{position:fixed;inset:0;z-index:80;display:none;background:rgba(20,35,50,.45);
@@ -177,6 +219,8 @@ tbody tr.dragging td{opacity:.35}
 <div id="tip"></div>
 <div id="kdrop"></div>
 <div id="kdrag"></div>
+<div id="tagfilter-pop" class="tagpop"></div>
+<div id="tagpick-pop" class="tagpop"></div>
 <div id="kmodal" class="kmodal" role="dialog" aria-modal="true">
   <div class="kbox">
     <div class="khead">
@@ -208,8 +252,8 @@ let DATA=null, REASON={};
 const SERVER_MODE=(location.protocol==='http:'||location.protocol==='https:');
 let CUTOFF_DATE=null, SERVER_STATUS=null, POLL_TIMER=null, LOADED_VERSION=null;
 const INLINE_DATA=null;
-const DASHBOARD_VERSION="v2026.12.27.15";
-const CHANGELOG=[{"version":"v2026.12.27.1","title":"龙图腾看板与新版跟踪池","ops":["打开 dashboard/tracking_dashboard.html（或双击单文件版）查看独立形态看板。","左侧为股票名称/代码，中间可左右滚动日期列，查看每日形态描述与涨跌幅。","右侧显示自首个涨停前收起至出池日的累计涨跌幅。","跟踪池自动筛选出现过 2 连板或 3 天 2 板的股票，从首个涨停开始跟踪，最后信号后保留 5 个交易日。"]},{"version":"v2026.12.27.2","title":"按首个涨停日期排序","ops":["看板与跟踪汇总表自动按首次入池日期升序排列，最早入池的股票排在最前面。"]},{"version":"v2026.12.27.3","title":"涨跌停判定修正与冻结列/滚动条","ops":["涨跌停统一按涨跌停价半分钱容差判定，无需手动操作。","左右两侧股票名称列、累计涨跌幅列保持冻结，滚动日期时固定显示。","横向查看不同日期时与滚动条同步，支持顶部/底部轨道拖动。"]},{"version":"v2026.12.27.4","title":"涨停原因弹窗","ops":["点击形态描述中带虚线下划线的涨停或曾涨停日期单元格。","弹窗显示同花顺涨停原因、东财行业板块、连板/炸板/涨停统计与涨幅。","点击空白处或按 Esc 关闭弹窗。"]},{"version":"v2026.12.27.5","title":"多期分行、描述排版与日期区间","ops":["同一股票多个跟踪周期各自占两行，分块独立显示。","形态描述水平居中并自动换行；断板后再次涨停按本周期累计显示「X天Y板」。","工具栏「起始日期」输入框可指定起始日；「近30日」「本月」「全部」按钮快速切换。","默认显示最新交易日往前共 30 个交易日。"]},{"version":"v2026.12.27.6","title":"外部日线合并补齐","ops":["无需手动操作，更新/合并流程会自动查缺补漏并补齐派生列。","主日线与按日缓存同步刷新，并重算跟踪池、看板 JSON 与单文件版。"]},{"version":"v2026.12.27.7","title":"单文件双击打开","ops":["直接双击 dashboard/tracking_dashboard_standalone.html 即可离线打开。","数据已内联，不再受 file:// 下 fetch 失败限制；原 HTML+JSON 保留作开发版。"]},{"version":"v2026.12.27.8","title":"多期独立排序与起始日过滤","ops":["有多期的个股按每一期自己的起始日独立参与排序，不再捆绑在一起。","修改起始日期后，在该日期前已出池的周期自动隐藏；仍跨期跟踪或之后新入池的周期正常显示。"]},{"version":"v2026.12.27.9","title":"停牌数据修正","ops":["停牌日形态统一显示「停牌」，不再出现「均量平」「天量一字」。","停牌日不计入最后信号后的 5 个交易日保留计数，出池时间自动顺延。","停牌日 OHLC 统一规整为停牌前最后有效收盘价。"]},{"version":"v2026.12.27.10","title":"K线弹框","ops":["点击任意一期的股票名称单元格，弹出该跟踪期 K 线图。","区间覆盖跟踪起始日前一交易日到出池日，含蜡烛图、成交量、MA5/10/20 与入池/出池标记。","鼠标悬浮显示日期、开高低收、涨跌幅、成交量、均线与当日形态；可用关闭按钮、点击遮罩或 Esc 关闭。"]},{"version":"v2026.12.27.11","title":"K线七色配色","ops":["K 线蜡烛按对应日期在表格中的七色护眼配色着色（表格底色填充 + 深色描边）。","成交量柱保持红涨绿跌；弹框图例同步显示七色色块。"]},{"version":"v2026.12.27.12","title":"拖动排序与本地保存","ops":["按住任意股票名称单元格上下拖动，橙色落点线指示插入位置后松手。","调整后的全局顺序自动保存到浏览器本地存储，下次打开保持修改后的顺序。","点击工具栏「重置排序」可清除自定义顺序，恢复按起始日期默认排序。"]},{"version":"v2026.12.27.13","title":"自动更新服务、16:00 规则与进度提示","ops":["终端运行 python3 src/open_dashboard.py 启动本地服务并自动打开看板。","每天 16:00 后自动检查并下载当日最新数据；未到 16:00 只显示前一交易日数据，遗漏交易日自动补下载。","下载、合并、涨停原因、重算跟踪池与生成看板时，页面弹窗和命令行都会显示百分比进度；工具栏「检查更新」可手动触发。"]},{"version":"v2026.12.27.14","title":"滚动条置底与移除颜色图例","ops":["日期横向滚动轨道固定在页面底部，直接左右拖动即可查看不同日期。","原滑轨下方的颜色提示图例已移除，可视区域相应增大。"]},{"version":"v2026.12.27.15","title":"更新日志按钮","ops":["点击标题「龙图腾」右侧的「更新日志」按钮，查看各功能点的版本与操作方法。","日志按新增顺序倒序显示（最新功能在最上方）。","后续每新增一个功能，在 CHANGELOG 末尾追加一条，版本号按 vYYYY.MM.DD.N 顺序递增并同步更新按钮上的当前版本号。"]}];
+const DASHBOARD_VERSION="v2026.12.27.16";
+const CHANGELOG=[{"version":"v2026.12.27.1","type":"新增功能","title":"独立跟踪池看板","desc":"说明：生成可离线查看的 A 股跟踪池看板，展示每只股票每个跟踪周期的每日形态、涨跌幅与累计涨跌幅。","steps":["打开 dashboard/tracking_dashboard.html，或直接双击单文件版 dashboard/tracking_dashboard_standalone.html。","表头为日期列，左侧冻结股票名称/代码，右侧冻结自首个涨停起累计涨跌幅。","跟踪池规则：纳入出现 2 连板或 3 天 2 板的股票，自首个涨停开始跟踪，最后信号后保留 5 个交易日。"]},{"version":"v2026.12.27.2","type":"功能优化","title":"按首个涨停日期排序","desc":"规则：看板与跟踪汇总表按首次入池日期升序排列，入池越早越靠前。","steps":["无需操作，打开看板即为排序后的结果。"]},{"version":"v2026.12.27.3","type":"数据修复","title":"涨跌停判定修正与冻结列","desc":"规则：涨跌停统一按涨跌停价半分钱容差判定；左右两侧列固定显示，不随日期列滚动。","steps":["无需操作，涨跌停判定自动生效。","左右滚动日期列时，股票名称/代码列与累计涨跌幅列保持冻结。","横向滚动可通过顶部或底部轨道拖动。"]},{"version":"v2026.12.27.4","type":"新增功能","title":"涨停原因弹窗","desc":"说明：查看涨停或曾涨停日期的涨停原因与板块信息。","steps":["点击形态描述中带虚线下划线的涨停或曾涨停日期单元格。","弹窗显示同花顺涨停原因、东财行业板块、连板/炸板/涨停统计与涨幅。","点击空白处或按 Esc 关闭弹窗。"]},{"version":"v2026.12.27.5","type":"新增功能","title":"多期分行、描述排版与日期区间","desc":"规则：同一股票的多个跟踪周期各自占两行并分块显示；断板后再次涨停按本周期累计显示「X天Y板」。","steps":["每个跟踪周期独立显示形态描述行与涨跌幅行。","形态描述水平居中并自动换行。","工具栏「起始日期」输入框可指定起始日；「近30日」「本月」「全部」按钮快速切换。","默认显示最新交易日往前共 30 个交易日。"]},{"version":"v2026.12.27.6","type":"功能优化","title":"外部日线合并补齐","desc":"规则：更新/合并流程自动查缺补漏并补齐派生列，同步刷新主日线、按日缓存、跟踪池、看板 JSON 与单文件版。","steps":["无需手动操作，运行更新流程时自动执行。"]},{"version":"v2026.12.27.7","type":"功能优化","title":"单文件离线打开","desc":"说明：单文件版内联全部看板数据，不再受 file:// 下 fetch 失败限制；原 HTML+JSON 保留作开发版。","steps":["双击 dashboard/tracking_dashboard_standalone.html 即可离线打开。"]},{"version":"v2026.12.27.8","type":"新增功能","title":"多期独立排序与起始日过滤","desc":"规则：有多期的个股按每期自己的起始日独立参与排序；修改起始日期后，在该日期前已出池的周期自动隐藏。","steps":["无需操作，多期个股按各自起始日排序。","修改工具栏「起始日期」后，仍跨期跟踪或之后新入池的周期正常显示。"]},{"version":"v2026.12.27.9","type":"数据修复","title":"停牌数据修正","desc":"规则：停牌日形态统一显示「停牌」；停牌日不计入最后信号后 5 个交易日保留计数；停牌日 OHLC 规整为停牌前最后有效收盘价。","steps":["无需操作，停牌日描述、保留计数与 OHLC 自动按规则处理。"]},{"version":"v2026.12.27.10","type":"新增功能","title":"K线弹框","desc":"说明：查看任一跟踪周期的 K 线走势；区间覆盖跟踪起始日前一交易日到出池日。","steps":["点击任意一期的股票名称单元格，弹出该跟踪期 K 线图。","图中包含蜡烛图、成交量、MA5/10/20 与入池/出池标记。","鼠标悬浮显示日期、开高低收、涨跌幅、成交量、均线与当日形态。","点击关闭按钮、点击遮罩或按 Esc 关闭弹框。"]},{"version":"v2026.12.27.11","type":"功能优化","title":"K线七色配色","desc":"规则：K 线蜡烛按对应日期在表格中的七色护眼配色着色（表格底色填充 + 深色描边）；成交量柱保持红涨绿跌。","steps":["无需操作，打开 K 线弹框即按七色配色显示。","弹框图例同步显示七色色块。"]},{"version":"v2026.12.27.12","type":"新增功能","title":"拖动排序与本地保存","desc":"规则：调整后的全局顺序自动保存到浏览器本地存储，下次打开保持修改后的顺序。","steps":["按住任意股票名称单元格上下拖动，橙色落点线指示插入位置后松手。","点击工具栏「重置排序」可清除自定义顺序，恢复按起始日期默认排序。"]},{"version":"v2026.12.27.13","type":"新增功能","title":"自动更新服务、16:00 规则与进度提示","desc":"规则：每天 16:00 后自动检查并下载当日最新数据；未到 16:00 只显示前一交易日数据；遗漏交易日自动补下载。","steps":["终端运行 python3 src/open_dashboard.py 启动本地服务并自动打开看板。","下载、合并、涨停原因、重算跟踪池与生成看板时，页面弹窗和命令行显示百分比进度。","点击工具栏「检查更新」可手动触发更新。"]},{"version":"v2026.12.27.14","type":"功能优化","title":"滚动条置底与移除颜色图例","desc":"说明：日期横向滚动轨道固定于页面底部；移除原滑轨下方的颜色提示图例，可视区域相应增大。","steps":["直接左右拖动页面底部的水平滚动条查看不同日期。"]},{"version":"v2026.12.27.15","type":"新增功能","title":"更新日志按钮","desc":"规则：日志按新增顺序倒序显示（最新功能在最上方）；版本号按 vYYYY.MM.DD.N 顺序递增，并同步显示在按钮上。","steps":["点击标题「龙图腾」右侧的「更新日志」按钮，查看各功能点的版本、规则说明与操作步骤。","点击关闭按钮、空白处或按 Esc 关闭日志弹窗。"]},{"version":"v2026.12.27.16","type":"新增功能","title":"周期标签与标签筛选","desc":"规则：每个跟踪周期单独设置一个标签（不联动）；未开启标签筛选时自动隐藏「跟风」周期，勾选「跟风」后才显示；标签与筛选条件保存在浏览器本地。","steps":["点击股票名称右侧的标签按钮，在弹出小窗中选择「先于」「补涨」「切换」「跟风」「套利」之一；或在自定义输入框填写最多 10 字的新标签后点击「添加」；点击「清除标签」取消该期标签。","每期同时只保留一个标签，仅作用于当前股票当前跟踪周期。","点击表头「标签筛选」按钮，可单选或多选标签；多选为匹配任一标签即显示；点击「清空筛选」恢复未筛选状态。","标签、自定义标签、已选筛选项与名称搜索词自动保存到浏览器本地存储，下次打开保持。","点击弹窗外空白处或按 Esc 关闭小窗。"]}];
 const WD=['日','一','二','三','四','五','六'];
 const HEX={"o": "#ffb25e", "y": "#ffe9a6", "b": "#c3dcf2", "u": "#d3b9ee", "w": "#d6d6d6", "p": "#fad3d1", "g": "#dcecd0", "h": "#efeeec", "n": "#FFFFFF"}, FG={"o": "#4a2400", "y": "#6b4200", "b": "#1f4a73", "u": "#3d1b5e", "w": "#3a3a3a", "p": "#8a2b26", "g": "#3c6b22", "h": "#666666", "n": "#000000"}, BOLD=new Set(["o"]);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -265,7 +309,15 @@ function render(){
   const rows=[];
   shown.forEach(s=>s.cycles.forEach(c=>{
     if(start && c.exit_date < start) return;
-    rows.push({s,c,key:cycleKey(s,c)});
+    const key=cycleKey(s,c);
+    const cycleTag=TAGS[key]||'';
+    // 未选择标签筛选时自动隐藏「跟风」；选择后按 OR 规则匹配所选标签
+    if(TAG_FILTER.length){
+      if(!TAG_FILTER.includes(cycleTag)) return;
+    }else if(cycleTag==='跟风'){
+      return;
+    }
+    rows.push({s,c,key,cycleTag});
   }));
   const rank={}; CUSTOM_ORDER.forEach((k,i)=>{rank[k]=i;});
   const defSort=(a,b)=>a.c.entry_date.localeCompare(b.c.entry_date) ||
@@ -277,20 +329,27 @@ function render(){
     if(rb!==undefined) return 1;
     return defSort(a,b);
   });
-  if(!rows.length){wrap.innerHTML='<div id="msg">没有匹配的股票</div>';syncHScroll();return;}
-  const head=['<table><thead><tr><th class="col-name">股票名称 / 代码</th>'];
+  const tfLabel='标签筛选'+(TAG_FILTER.length?'('+TAG_FILTER.length+')':'')+' ▾';
+  const head=['<table><thead><tr><th class="col-name"><div class="th-name"><span>股票名称 / 代码</span><button id="tag-filter-btn" class="tag-filter-btn'+(TAG_FILTER.length?' active':'')+'" title="按标签筛选（可多选）">'+tfLabel+'</button></div></th>'];
   dates.forEach(d=>{
     const dt=new Date(d+'T00:00:00');
     head.push('<th class="col-date">'+d.slice(5)+'<small>周'+WD[dt.getDay()]+'</small></th>');
   });
   head.push('<th class="col-total">自首个涨停起累计涨跌幅<br><small style="font-weight:400;color:#b9c8d8">（至最后在池交易日）</small></th></tr></thead><tbody>');
   const body=[];
-  rows.forEach(({s,c,key})=>{
+  if(!rows.length){
+    body.push('<tr><td id="msg" colspan="'+(dates.length+2)+'">没有匹配的股票（可调整名称搜索，或点击表头「标签筛选」修改/清空筛选）</td></tr>');
+  }
+  rows.forEach(({s,c,key,cycleTag})=>{
     // 每个跟踪周期独立占两行（形态描述行 + 涨跌幅行）
     const total=c.final_cum_pct;
-    const tag=s.cycles.length>1?' · 第'+c.pool_id+'期':'';
-    body.push('<tr class="desc-row" data-key="'+esc(key)+'"><td class="col-name clickable" rowspan="2" title="点击查看该跟踪期K线，按住上下拖动调整顺序" data-code="'+esc(s.code)+'" data-pool="'+c.pool_id+'">'+esc(s.name)+
-      '<small>'+esc(s.code)+tag+'</small></td>');
+    const periodTag=s.cycles.length>1?' · 第'+c.pool_id+'期':'';
+    const tagCls='tag-btn'+(cycleTag?' has-tag '+tagClass(cycleTag):'');
+    const tagBtn='<button class="'+tagCls+'" data-code="'+esc(s.code)+'" data-pool="'+c.pool_id+
+      '" title="设置标签（当前：'+(cycleTag?esc(cycleTag):'未设置')+'）">'+
+      esc(cycleTag||'标签')+'</button>';
+    body.push('<tr class="desc-row" data-key="'+esc(key)+'"><td class="col-name clickable" rowspan="2" title="点击查看该跟踪期K线，按住上下拖动调整顺序" data-code="'+esc(s.code)+'" data-pool="'+c.pool_id+'"><span class="name-line"><span class="stock-name">'+esc(s.name)+'</span>'+tagBtn+'</span>'+
+      '<small>'+esc(s.code)+periodTag+'</small></td>');
     dates.forEach(d=>{
       const cell=c.days[d];
       if(!cell){body.push('<td class="cell desc blank"></td>');return;}
@@ -627,6 +686,7 @@ function dragScrollLoop(){
 }
 function onNameMouseDown(e){
   if(e.button!==0) return;
+  if(e.target.closest('.tag-btn')) return;
   const td=e.target.closest('td.col-name.clickable');
   if(!td) return;
   const tr=td.closest('tr.desc-row');
@@ -669,6 +729,85 @@ function onDocMouseUp(e){
   }
 }
 
+const PRESET_TAGS=['先于','补涨','切换','跟风','套利'];
+const TAGS_KEY='longtutu_cycle_tags_v1';
+const CUSTOM_TAGS_KEY='longtutu_custom_tags_v1';
+const TAG_FILTER_KEY='longtutu_tag_filter_v1';
+const NAME_FILTER_KEY='longtutu_name_filter_v1';
+let TAGS={}, CUSTOM_TAGS=[], TAG_FILTER=[], TAG_PICK_KEY=null;
+
+function tagClass(t){
+  return ({'先于':'tag-pre','补涨':'tag-add','切换':'tag-switch','跟风':'tag-follow','套利':'tag-arb'})[t]||'tag-custom';
+}
+function loadTagState(){
+  try{const v=JSON.parse(localStorage.getItem(TAGS_KEY)||'{}'); TAGS=(v&&typeof v==='object'&&!Array.isArray(v))?v:{};}catch(e){TAGS={};}
+  try{const v=JSON.parse(localStorage.getItem(CUSTOM_TAGS_KEY)||'[]'); CUSTOM_TAGS=Array.isArray(v)?v.filter(x=>typeof x==='string'&&x):[];}catch(e){CUSTOM_TAGS=[];}
+  try{const v=JSON.parse(localStorage.getItem(TAG_FILTER_KEY)||'[]'); TAG_FILTER=Array.isArray(v)?v.filter(x=>typeof x==='string'&&x):[];}catch(e){TAG_FILTER=[];}
+  try{const nf=localStorage.getItem(NAME_FILTER_KEY)||''; const inp=document.getElementById('filter'); if(inp) inp.value=nf;}catch(e){}
+}
+function saveTags(){try{localStorage.setItem(TAGS_KEY,JSON.stringify(TAGS));}catch(e){}}
+function saveCustomTags(){try{localStorage.setItem(CUSTOM_TAGS_KEY,JSON.stringify(CUSTOM_TAGS));}catch(e){}}
+function saveTagFilter(){try{localStorage.setItem(TAG_FILTER_KEY,JSON.stringify(TAG_FILTER));}catch(e){}}
+function allTagOptions(){
+  const out=PRESET_TAGS.slice();
+  CUSTOM_TAGS.forEach(t=>{if(!out.includes(t)) out.push(t);});
+  return out;
+}
+function placeTagPop(pop,anchor){
+  pop.style.display='block';
+  const r=anchor.getBoundingClientRect();
+  const w=pop.offsetWidth, h=pop.offsetHeight;
+  let left=r.left, top=r.bottom+4;
+  if(left+w>innerWidth-8) left=innerWidth-w-8;
+  if(top+h>innerHeight-8) top=Math.max(6,r.top-h-4);
+  pop.style.left=Math.max(6,left)+'px'; pop.style.top=Math.max(6,top)+'px';
+}
+function closeTagPick(){
+  const el=document.getElementById('tagpick-pop'); if(el) el.style.display='none';
+  TAG_PICK_KEY=null;
+}
+function closeTagPops(){
+  ['tagfilter-pop','tagpick-pop'].forEach(id=>{const el=document.getElementById(id); if(el) el.style.display='none';});
+  TAG_PICK_KEY=null;
+}
+function openTagFilter(anchor){
+  const pop=document.getElementById('tagfilter-pop');
+  if(pop.style.display==='block'){pop.style.display='none'; return;}
+  closeTagPick();
+  pop.innerHTML='<div class="tagpop-title">按标签筛选（可多选）</div>'+
+    allTagOptions().map(t=>'<label class="tagopt"><input type="checkbox" data-tag="'+esc(t)+'"'+
+      (TAG_FILTER.includes(t)?' checked':'')+'> '+esc(t)+'</label>').join('')+
+    '<div class="tagpop-tip">未筛选时自动隐藏「跟风」；勾选后按任一匹配显示</div>'+
+    '<div class="tagpop-actions"><button id="tagfilter-clear">清空筛选</button></div>';
+  placeTagPop(pop,anchor);
+}
+function openTagPick(anchor){
+  closeTagPops();
+  const code=anchor.dataset.code, pid=Number(anchor.dataset.pool), key=code+'|'+pid;
+  TAG_PICK_KEY=key;
+  const stock=DATA&&DATA.stocks.find(x=>x.code===code);
+  const cur=TAGS[key]||'';
+  const pop=document.getElementById('tagpick-pop');
+  pop.innerHTML='<div class="tagpick-head">'+esc(stock?stock.name:code)+'（'+esc(code)+'）'+
+    (stock&&stock.cycles.length>1?' · 第'+pid+'期':'')+'</div>'+
+    '<div class="tagpick-opts">'+allTagOptions().map(t=>'<button class="tagopt-btn'+
+      (t===cur?' selected':'')+'" data-tag="'+esc(t)+'">'+esc(t)+'</button>').join('')+'</div>'+
+    '<div class="tagpick-custom"><input id="tagpick-custom" maxlength="10" placeholder="自定义标签（最多10字）"><button id="tagpick-add">添加</button></div>'+
+    '<div class="tagpick-foot"><button id="tagpick-clear"'+(cur?'':' disabled')+'>清除标签</button><button id="tagpick-cancel">取消</button></div>';
+  placeTagPop(pop,anchor);
+}
+function setCycleTag(key,tag){
+  if(!key) return;
+  if(tag) TAGS[key]=tag; else delete TAGS[key];
+  saveTags(); closeTagPick(); render();
+}
+function addCustomTag(raw){
+  const t=String(raw||'').trim().slice(0,10);
+  if(!t) return '';
+  if(!PRESET_TAGS.includes(t)&&!CUSTOM_TAGS.includes(t)){CUSTOM_TAGS.push(t); saveCustomTags();}
+  return t;
+}
+
 function renderChangelog(){
   const verEl=document.getElementById('cl-ver');
   if(verEl) verEl.textContent=DASHBOARD_VERSION;
@@ -676,10 +815,15 @@ function renderChangelog(){
   if(cur) cur.textContent='当前版本 '+DASHBOARD_VERSION+' · 最新功能在最上方';
   const body=document.getElementById('clbody');
   if(!body) return;
-  body.innerHTML=CHANGELOG.slice().reverse().map(e=>
-    '<div class="cl-item"><div class="cl-item-head"><span class="cl-version">'+esc(e.version||'')+
-    '</span><span class="cl-title">'+esc(e.title||'')+'</span></div><ol class="cl-ops">'+
-    (e.ops||[]).map(op=>'<li>'+esc(op)+'</li>').join('')+'</ol></div>').join('');
+  body.innerHTML=CHANGELOG.slice().reverse().map(e=>{
+    const steps=e.steps||e.ops||[];
+    return '<div class="cl-item"><div class="cl-item-head"><span class="cl-version">'+esc(e.version||'')+
+      '</span>'+(e.type?'<span class="cl-type">'+esc(e.type)+'</span>':'')+
+      '<span class="cl-title">'+esc(e.title||'')+'</span></div>'+
+      (e.desc?'<div class="cl-desc">'+esc(e.desc)+'</div>':'')+
+      (steps.length?'<div class="cl-sub">操作步骤</div><ol class="cl-ops">'+
+      steps.map(op=>'<li>'+esc(op)+'</li>').join('')+'</ol>':'')+'</div>';
+  }).join('');
 }
 function openChangelog(){renderChangelog();document.getElementById('clmodal').classList.add('open');}
 function closeChangelog(){document.getElementById('clmodal').classList.remove('open');}
@@ -786,6 +930,7 @@ function initData(d){
 }
 
 loadOrder();
+loadTagState();
 if(INLINE_DATA){
   initData(INLINE_DATA);
 }else{
@@ -809,7 +954,10 @@ document.querySelectorAll('.date-range button[data-range]').forEach(b=>b.addEven
   else v=ds[0];
   setStartDate(v);
 }));
-document.getElementById('filter').addEventListener('input',()=>{if(DATA)render();});
+document.getElementById('filter').addEventListener('input',e=>{
+  try{localStorage.setItem(NAME_FILTER_KEY,e.target.value||'');}catch(err){}
+  if(DATA) render();
+});
 document.getElementById('zoom').addEventListener('input',e=>setZoom(Number(e.target.value)));
 document.getElementById('zoom-in').addEventListener('click',()=>setZoom(Number(document.getElementById('zoom').value)+15));
 document.getElementById('zoom-out').addEventListener('click',()=>setZoom(Number(document.getElementById('zoom').value)-15));
@@ -817,6 +965,7 @@ document.getElementById('zoom-reset').addEventListener('click',()=>setZoom(100))
 document.getElementById('wrap').addEventListener('scroll',()=>{
   const wrap=document.getElementById('wrap'), hs=document.getElementById('hscroll');
   if(hs.scrollLeft!==wrap.scrollLeft) hs.scrollLeft=wrap.scrollLeft;
+  closeTagPops();
 });
 document.getElementById('hscroll').addEventListener('scroll',()=>{
   const wrap=document.getElementById('wrap'), hs=document.getElementById('hscroll');
@@ -824,9 +973,51 @@ document.getElementById('hscroll').addEventListener('scroll',()=>{
 });
 document.getElementById('wrap').addEventListener('click',e=>{
   if(suppressClick){suppressClick=false; return;}
+  const tfBtn=e.target.closest('#tag-filter-btn');
+  if(tfBtn){openTagFilter(tfBtn); return;}
+  const tagBtn=e.target.closest('.tag-btn');
+  if(tagBtn){openTagPick(tagBtn); return;}
   const td=e.target.closest('td.col-name.clickable');
   if(td){openKline(td.dataset.code, Number(td.dataset.pool)); return;}
   showTip(e);
+});
+document.getElementById('tagfilter-pop').addEventListener('change',e=>{
+  const cb=e.target.closest('input[data-tag]'); if(!cb) return;
+  const t=cb.dataset.tag;
+  if(cb.checked){if(!TAG_FILTER.includes(t)) TAG_FILTER.push(t);}
+  else{TAG_FILTER=TAG_FILTER.filter(x=>x!==t);}
+  saveTagFilter(); render();
+});
+document.getElementById('tagfilter-pop').addEventListener('click',e=>{
+  if(e.target.id!=='tagfilter-clear') return;
+  TAG_FILTER=[]; saveTagFilter();
+  document.querySelectorAll('#tagfilter-pop input[data-tag]').forEach(c=>{c.checked=false;});
+  render();
+});
+document.getElementById('tagpick-pop').addEventListener('click',e=>{
+  if(!TAG_PICK_KEY) return;
+  const b=e.target.closest('button[data-tag]');
+  if(b){setCycleTag(TAG_PICK_KEY,b.dataset.tag); return;}
+  if(e.target.id==='tagpick-clear'){setCycleTag(TAG_PICK_KEY,''); return;}
+  if(e.target.id==='tagpick-cancel'){closeTagPick(); return;}
+  if(e.target.id==='tagpick-add'){
+    const inp=document.getElementById('tagpick-custom');
+    const t=addCustomTag(inp?inp.value:'');
+    if(t) setCycleTag(TAG_PICK_KEY,t);
+    return;
+  }
+});
+document.getElementById('tagpick-pop').addEventListener('keydown',e=>{
+  if(e.key==='Enter'&&e.target.closest('#tagpick-custom')&&TAG_PICK_KEY){
+    const t=addCustomTag(e.target.value);
+    if(t) setCycleTag(TAG_PICK_KEY,t);
+  }
+});
+document.addEventListener('mousedown',e=>{
+  const fp=document.getElementById('tagfilter-pop');
+  if(fp&&fp.style.display==='block'&&!e.target.closest('#tagfilter-pop')&&!e.target.closest('#tag-filter-btn')) fp.style.display='none';
+  const pp=document.getElementById('tagpick-pop');
+  if(pp&&pp.style.display==='block'&&!e.target.closest('#tagpick-pop')&&!e.target.closest('.tag-btn')) closeTagPick();
 });
 document.addEventListener('mousedown',onNameMouseDown);
 document.addEventListener('mousemove',onDocMouseMove);
@@ -844,9 +1035,9 @@ document.getElementById('kcanvas').addEventListener('mouseleave',()=>{
   if(KSTATE){KSTATE.hover=-1;} hideKTip(); drawKline();
 });
 document.addEventListener('click',e=>{if(!e.target.closest('td.desc.has-reason'))hideTip();});
-document.addEventListener('keydown',e=>{if(e.key==='Escape'){hideTip();if(KSTATE)closeKline();closeChangelog();}});
+document.addEventListener('keydown',e=>{if(e.key==='Escape'){hideTip();if(KSTATE)closeKline();closeChangelog();closeTagPops();}});
 document.getElementById('wrap').addEventListener('scroll',hideTip);
-window.addEventListener('resize',()=>{hideTip();if(KSTATE)drawKline();});
+window.addEventListener('resize',()=>{hideTip();closeTagPops();if(KSTATE)drawKline();});
 setZoom(100);
 renderChangelog();
 document.getElementById('changelog-btn').addEventListener('click',openChangelog);
