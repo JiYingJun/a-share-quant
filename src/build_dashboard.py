@@ -41,8 +41,8 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--reasons-dir", type=Path, default=DEFAULT_REASONS_DIR,
                    help="按日涨停原因 JSON 目录（src/fetch_limit_reasons.py 输出）")
     p.add_argument("--output-dir", type=Path, default=DEFAULT_OUTPUT_DIR)
-    p.add_argument("--start-date", type=str, default=DEFAULT_START_DATE,
-                   help="只看该日期及之后的跟踪周期与数据（默认 2026-12-01）")
+    p.add_argument("--start-date", type=str, default=None,
+                   help="只看该日期及之后的跟踪周期与数据（默认全部，由页面起始日期控件筛选）")
     p.add_argument("--end-date", type=str, default=None, help="截止日期（默认数据末日）")
     p.add_argument("--stem", type=str, default="tracking_dashboard", help="输出文件名主干")
     p.add_argument("--no-name", action="store_true", help="不联网取股票名称，直接用代码")
@@ -61,7 +61,7 @@ def build_payload(args: argparse.Namespace) -> dict:
     daily_path = locate_input(args.input)
     df = load_daily(daily_path)
     df["date"] = pd.to_datetime(df["date"]).dt.strftime("%Y-%m-%d")
-    start = args.start_date
+    start = args.start_date or df["date"].min()
     end = args.end_date or df["date"].max()
     df = df[(df["date"] >= start) & (df["date"] <= end)]
     dates = sorted(df["date"].unique())
@@ -169,7 +169,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>跟踪池形态看板 · __TITLE__</title>
+<title>龙图腾 · __TITLE__</title>
 <style>
 :root{
   --col-w:136px;
@@ -199,6 +199,11 @@ header h1{font-size:17px;margin:0 8px 0 0;color:#1b2b3b}
                 cursor:pointer;color:#22303e;white-space:nowrap}
 .toolbar button:hover{background:#eef3f8}
 .toolbar input[type=search]{border:1px solid #c6d2de;border-radius:4px;padding:4px 8px;width:150px}
+.date-range{display:flex;align-items:center;gap:5px;font-size:12px;white-space:nowrap}
+.date-range input[type=date]{border:1px solid #c6d2de;border-radius:4px;padding:3px 5px;font-size:12px}
+.date-range button{border:1px solid #c6d2de;background:#fff;border-radius:4px;padding:3px 7px;
+                   cursor:pointer;color:#22303e;white-space:nowrap}
+.date-range button:hover{background:#eef3f8}
 #zoom-val{min-width:38px;text-align:right;font-variant-numeric:tabular-nums}
 .wrap{overflow:auto;max-height:calc(100vh - 96px);padding:0 0 16px}
 table{border-collapse:separate;border-spacing:0;table-layout:fixed;width:max-content;
@@ -225,7 +230,7 @@ tbody td.col-total{position:sticky;right:0;z-index:4;background:#fbfcfd;
 thead th.col-name{border-right:1px solid #4b6078}
 thead th.col-total{border-left:1px solid #4b6078}
 tbody td.cell{width:var(--col-w);min-width:var(--col-w);max-width:var(--col-w)}
-td.desc{white-space:pre-line;text-align:left;line-height:1.25;word-break:break-all}
+td.desc{white-space:pre-line;text-align:center;line-height:1.25;word-break:break-all}
 td.pct{font-variant-numeric:tabular-nums;white-space:nowrap}
 td.blank{background:#FFFFFF!important}
 td.is-entry{box-shadow:inset 3px 0 0 #d98a2b}
@@ -248,9 +253,15 @@ td.desc.has-reason{cursor:pointer;text-decoration:underline dotted #8a5a1a;text-
 </head>
 <body>
 <header>
-  <h1>跟踪池形态看板</h1>
+  <h1>龙图腾</h1>
   <div class="meta" id="meta"></div>
   <div class="toolbar">
+    <div class="date-range">起始日期
+      <input type="date" id="start-date">
+      <button data-range="30" title="从最新交易日往前共30个交易日">近30日</button>
+      <button data-range="month" title="数据最新日所在月份的第一天">本月</button>
+      <button data-range="all" title="全部交易日">全部</button>
+    </div>
     <input type="search" id="filter" placeholder="筛选名称/代码">
     <label>列缩放 <input type="range" id="zoom" min="70" max="220" step="5" value="100">
       <span id="zoom-val">100%</span></label>
@@ -264,7 +275,7 @@ td.desc.has-reason{cursor:pointer;text-decoration:underline dotted #8a5a1a;text-
 <div class="wrap" id="wrap"><div id="msg">加载数据中…</div></div>
 <div id="tip"></div>
 <script>
-let DATA=null, PICK={}, REASON={};
+let DATA=null, REASON={};
 const WD=['日','一','二','三','四','五','六'];
 const HEX=__HEX__, FG=__FG__, BOLD=new Set(__BOLD__);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -286,9 +297,14 @@ function setZoom(pct){
   requestAnimationFrame(syncHScroll);
 }
 
+function activeDates(){
+  const start=document.getElementById('start-date').value;
+  return DATA.meta.dates.filter(d=>!start||d>=start);
+}
+
 function render(){
   const wrap=document.getElementById('wrap');
-  const dates=DATA.meta.dates, stocks=DATA.stocks;
+  const dates=activeDates(), stocks=DATA.stocks;
   const kw=(document.getElementById('filter').value||'').trim().toLowerCase();
   const shown=stocks.filter(s=>!kw||s.name.toLowerCase().includes(kw)||s.code.toLowerCase().includes(kw));
   if(!shown.length){wrap.innerHTML='<div id="msg">没有匹配的股票</div>';return;}
@@ -300,44 +316,39 @@ function render(){
   head.push('<th class="col-total">自首个涨停起累计涨跌幅<br><small style="font-weight:400;color:#b9c8d8">（至最后在池交易日）</small></th></tr></thead><tbody>');
   const body=[];
   shown.forEach(s=>{
-    if(!PICK[s.code]||!s.cycles.some(c=>c.pool_id===PICK[s.code])) PICK[s.code]=s.cycles[s.cycles.length-1].pool_id;
-    const c=s.cycles.find(x=>x.pool_id===PICK[s.code])||s.cycles[s.cycles.length-1];
-    const opt=s.cycles.map(x=>'<option value="'+x.pool_id+'"'+(x.pool_id===c.pool_id?' selected':'')+
-      '>第'+x.pool_id+'期 '+x.entry_date.slice(5)+'~'+x.exit_date.slice(5)+'</option>').join('');
-    const total=c.final_cum_pct;
-    body.push('<tr class="desc-row"><td class="col-name" rowspan="2">'+esc(s.name)+
-      '<small>'+esc(s.code)+' · 共'+s.cycles.length+'期</small></td>');
-    dates.forEach(d=>{
-      const cell=c.days[d];
-      if(!cell){body.push('<td class="cell desc blank"></td>');return;}
-      const bg=HEX[cell.color]||'#FFFFFF', fg=FG[cell.color]||'#000000';
-      const cls='cell desc'+(d===c.entry_date?' is-entry':'')+(d===c.exit_date?' is-exit':'')+
-        (cell.reason?' has-reason':'');
-      body.push('<td class="'+cls+'"'+(cell.reason?' data-code="'+esc(s.code)+'" data-date="'+esc(d)+'"':'')+
-        ' style="background:'+bg+';color:'+fg+';'+
-        (BOLD.has(cell.color)?'font-weight:700;':'')+'">'+esc(cell.desc)+'</td>');
+    // 每个跟踪周期独立占两行（形态描述行 + 涨跌幅行）
+    s.cycles.forEach(c=>{
+      const total=c.final_cum_pct;
+      const tag=s.cycles.length>1?' · 第'+c.pool_id+'期':'';
+      body.push('<tr class="desc-row"><td class="col-name" rowspan="2">'+esc(s.name)+
+        '<small>'+esc(s.code)+tag+'</small></td>');
+      dates.forEach(d=>{
+        const cell=c.days[d];
+        if(!cell){body.push('<td class="cell desc blank"></td>');return;}
+        const bg=HEX[cell.color]||'#FFFFFF', fg=FG[cell.color]||'#000000';
+        const cls='cell desc'+(d===c.entry_date?' is-entry':'')+(d===c.exit_date?' is-exit':'')+
+          (cell.reason?' has-reason':'');
+        body.push('<td class="'+cls+'"'+(cell.reason?' data-code="'+esc(s.code)+'" data-date="'+esc(d)+'"':'')+
+          ' style="background:'+bg+';color:'+fg+';'+
+          (BOLD.has(cell.color)?'font-weight:700;':'')+'">'+esc(cell.desc)+'</td>');
+      });
+      body.push('<td class="col-total" rowspan="2"><span class="total-pct" style="color:'+
+        (total===null||total===undefined?'#888':(total>=0?'#9c3029':'#2f6a1c'))+'">'+
+        fmt(total)+'</span><span class="total-meta">'+esc(c.entry_date)+' → '+esc(c.exit_date)+
+        '<br>基准前收 '+esc(c.entry_prev_close)+'</span></td></tr>');
+      body.push('<tr class="pct-row">');
+      dates.forEach(d=>{
+        const cell=c.days[d];
+        if(!cell){body.push('<td class="cell pct blank"></td>');return;}
+        const bg=HEX[cell.color]||'#FFFFFF', fg=FG[cell.color]||'#000000';
+        const cls='cell pct'+(d===c.entry_date?' is-entry':'')+(d===c.exit_date?' is-exit':'');
+        body.push('<td class="'+cls+'" style="background:'+bg+';color:'+fg+';'+
+          (BOLD.has(cell.color)?'font-weight:700;':'')+'">'+fmt(cell.pct)+'</td>');
+      });
+      body.push('</tr>');
     });
-    body.push('<td class="col-total" rowspan="2"><span class="total-pct" style="color:'+
-      (total===null||total===undefined?'#888':(total>=0?'#9c3029':'#2f6a1c'))+'">'+
-      fmt(total)+'</span><span class="total-meta">'+esc(c.entry_date)+' → '+esc(c.exit_date)+
-      '<br>基准前收 '+esc(c.entry_prev_close)+'</span>'+
-      (s.cycles.length>1?'<select class="cycle-select" data-code="'+esc(s.code)+'">'+opt+'</select>':'')+
-      '</td></tr>');
-    body.push('<tr class="pct-row">');
-    dates.forEach(d=>{
-      const cell=c.days[d];
-      if(!cell){body.push('<td class="cell pct blank"></td>');return;}
-      const bg=HEX[cell.color]||'#FFFFFF', fg=FG[cell.color]||'#000000';
-      const cls='cell pct'+(d===c.entry_date?' is-entry':'')+(d===c.exit_date?' is-exit':'');
-      body.push('<td class="'+cls+'" style="background:'+bg+';color:'+fg+';'+
-        (BOLD.has(cell.color)?'font-weight:700;':'')+'">'+fmt(cell.pct)+'</td>');
-    });
-    body.push('</tr>');
   });
   wrap.innerHTML=head.join('')+body.join('')+'</tbody></table>';
-  wrap.querySelectorAll('.cycle-select').forEach(el=>el.addEventListener('change',e=>{
-    PICK[e.target.dataset.code]=Number(e.target.value);render();
-  }));
   syncHScroll();
 }
 
@@ -368,6 +379,9 @@ fetch('./__JSON__').then(r=>{if(!r.ok)throw new Error('HTTP '+r.status);return r
      const cell=c.days[dt];
      if(cell.reason) REASON[s.code+'|'+dt]=Object.assign({date:dt,name:s.name,code:s.code},cell.reason);
    })));
+   const sd=document.getElementById('start-date');
+   sd.min=d.meta.dates[0]; sd.max=d.meta.dates[d.meta.dates.length-1];
+   sd.value=d.meta.dates[Math.max(0,d.meta.dates.length-30)];  // 默认最新日前共30个交易日
    document.getElementById('meta').textContent=
      '区间 '+d.meta.data_start+' ~ '+d.meta.data_end+' · '+d.meta.stock_count+' 只股票 · '+
      d.meta.cycle_count+' 个跟踪周期 · 涨停归因 '+d.meta.reason_hits+' 处 · 生成于 '+d.meta.generated_at;
@@ -380,6 +394,17 @@ fetch('./__JSON__').then(r=>{if(!r.ok)throw new Error('HTTP '+r.status);return r
      '<br>本页面需与 JSON 同目录并通过本地 HTTP 服务打开，例如：<code>python3 -m http.server 8080</code>';
  });
 
+function setStartDate(v){document.getElementById('start-date').value=v;hideTip();render();}
+document.getElementById('start-date').addEventListener('change',e=>setStartDate(e.target.value));
+document.querySelectorAll('.date-range button[data-range]').forEach(b=>b.addEventListener('click',()=>{
+  if(!DATA)return;
+  const ds=DATA.meta.dates, latest=ds[ds.length-1];
+  let v;
+  if(b.dataset.range==='30') v=ds[Math.max(0,ds.length-30)];
+  else if(b.dataset.range==='month') v=latest.slice(0,7)+'-01';
+  else v=ds[0];
+  setStartDate(v);
+}));
 document.getElementById('filter').addEventListener('input',()=>{if(DATA)render();});
 document.getElementById('zoom').addEventListener('input',e=>setZoom(Number(e.target.value)));
 document.getElementById('zoom-in').addEventListener('click',()=>setZoom(Number(document.getElementById('zoom').value)+15));

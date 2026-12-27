@@ -11,8 +11,8 @@
   5. 长影线：长度 >= 实体 2 倍且绝对值 >= 2%（下影按收盘价、上影按最高价）
   6. 涨跌停：收盘封板写主体，盘中触及的「曾涨停/曾跌停」换行另起一段
 
-拼接顺序：量能 + 实体形态 + 板数(或跌停) + 影线 + 换行 + 曾涨停/曾跌停
-实例：缩量长阳首板、巨量T字6板、地量一字跌停、平量中阴、平量小阳长上影
+拼接顺序：量能 + 实体形态 + 影线 [换行] 板数(或跌停) [换行] 曾涨停 [换行] 曾跌停
+实例："缩量长阳\\n首板"、"巨量T字\\n6板"、"地量一字\\n跌停"、平量中阴、平量小阳长上影
 """
 from __future__ import annotations
 
@@ -158,15 +158,19 @@ def describe(open, close, high, low, prev_close, limit_up, limit_down,
     else:
         bd = ""
 
-    main = f"{vt}{shape}{bd}{shadow}"
+    main = f"{vt}{shape}{shadow}"
+    parts = [main]
+    if bd:
+        parts.append(bd)
 
     touched_parts = []
     if touched_up:
         touched_parts.append("曾涨停")
     if touched_down:
         touched_parts.append("曾跌停")
+    parts.extend(touched_parts)
     touched = "/".join(touched_parts)
-    text = main + ("\n" + touched if touched else "")
+    text = "\n".join(parts)
 
     return DescResult(
         text=text, volume_tier=vt, shape=shape, board=bd,

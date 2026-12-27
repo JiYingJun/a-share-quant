@@ -54,7 +54,7 @@ TRACK_COLUMNS = [
     "pctChg", "cum_pct_from_entry_prev",
     "close_limit_up", "ever_limit_up", "close_limit_down", "ever_limit_down",
     "one_word_up", "one_word_down", "limit_up_streak",
-    "volume_ratio", "limit_up_price", "limit_down_price", "board_streak",
+    "volume_ratio", "limit_up_price", "limit_down_price", "board_streak", "board_label",
     "pattern_desc", "color_code", "is_entry", "is_exit",
     "entry_date", "exit_date", "entry_prev_close", "stop_price",
 ]
@@ -156,8 +156,8 @@ def find_episodes(lu: np.ndarray, signal: np.ndarray,
 
 
 def _row_desc(row) -> str:
-    """按 kline_desc 规则生成单日形态描述。"""
-    board = "首板" if (row.get("board_streak") or 0) <= 1 else f"{int(row['board_streak'])}板"
+    """按 kline_desc 规则生成单日形态描述；板数优先用本周期累计的 board_label。"""
+    board = row.get("board_label") or None
     return describe(
         open=row["open"], close=row["close"], high=row["high"], low=row["low"],
         prev_close=row["preClose"], limit_up=row["limit_up_price"],
@@ -183,12 +183,9 @@ def build_track_for_code(code: str, g: pd.DataFrame, args: argparse.Namespace,
     if n < 2:
         return [], []
 
-    if date_ord is not None:
-        ords = g["date"].map(date_ord).to_numpy()
-        cuts = np.flatnonzero(np.diff(ords) > 1) + 1
-    else:
-        cuts = np.array([], dtype=int)
-    segments = np.split(np.arange(n), cuts)
+    # 按实际日历间隔切段（超过 15 天视为数据空档，如 2024-10 → 2026-12）
+    gaps = g["date"].diff().gt(pd.Timedelta(days=15)).fillna(False).to_numpy()
+    segments = np.split(np.arange(n), np.flatnonzero(gaps))
 
     track_frames, summaries = [], []
     cid = 0
@@ -219,9 +216,18 @@ def build_track_for_code(code: str, g: pd.DataFrame, args: argparse.Namespace,
             seg["limit_up_streak"] = 0
             lu_seg = seg["close_limit_up"].to_numpy(dtype=bool)
             streak = 0
+            cum_lu = 0
+            board_labels = []
             for i, v in enumerate(lu_seg):
                 streak = streak + 1 if v else 0
                 seg.iloc[i, seg.columns.get_loc("limit_up_streak")] = streak
+                if v:
+                    cum_lu += 1
+                # 本周期首个涨停写「首板」；断板后再次涨停按周期起点累计写「X天Y板」
+                board_labels.append(
+                    "首板" if i == 0 else (f"{i + 1}天{cum_lu}板" if v else "")
+                )
+            seg["board_label"] = board_labels
 
             # 逐日形态描述（kline_desc.describe）与标色（kline_color.color_of）
             seg["pattern_desc"] = seg.apply(_row_desc, axis=1)
@@ -271,8 +277,8 @@ def build(args: argparse.Namespace) -> None:
     all_dates = sorted(df["date"].unique())
     date_ord = {d: i for i, d in enumerate(all_dates)}
     df["_dord"] = df["date"].map(date_ord)
-    df["_seg"] = df.groupby("code")["_dord"].transform(
-        lambda s: (s.diff().fillna(1) > 1).cumsum())
+    df["_seg"] = df.groupby("code")["date"].transform(
+        lambda s: s.diff().gt(pd.Timedelta(days=15)).cumsum())
 
     # 形态描述所需派生字段：量比(当日量/前5日均量)、涨停价、跌停价、段内连板数
     df["volume_ratio"] = (
