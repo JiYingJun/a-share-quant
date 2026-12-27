@@ -140,9 +140,18 @@ function activeDates(){
 function render(){
   const wrap=document.getElementById('wrap');
   const dates=activeDates(), stocks=DATA.stocks;
+  const start=document.getElementById('start-date').value;
   const kw=(document.getElementById('filter').value||'').trim().toLowerCase();
   const shown=stocks.filter(s=>!kw||s.name.toLowerCase().includes(kw)||s.code.toLowerCase().includes(kw));
-  if(!shown.length){wrap.innerHTML='<div id="msg">没有匹配的股票</div>';return;}
+  // 每期独立按起始日期参与排序；起始日期时已出池的期（exit_date < 起始日）隐藏
+  const rows=[];
+  shown.forEach(s=>s.cycles.forEach(c=>{
+    if(start && c.exit_date < start) return;
+    rows.push({s,c});
+  }));
+  rows.sort((a,b)=>a.c.entry_date.localeCompare(b.c.entry_date) ||
+    a.s.code.localeCompare(b.s.code) || (a.c.pool_id-b.c.pool_id));
+  if(!rows.length){wrap.innerHTML='<div id="msg">没有匹配的股票</div>';syncHScroll();return;}
   const head=['<table><thead><tr><th class="col-name">股票名称 / 代码</th>'];
   dates.forEach(d=>{
     const dt=new Date(d+'T00:00:00');
@@ -150,38 +159,36 @@ function render(){
   });
   head.push('<th class="col-total">自首个涨停起累计涨跌幅<br><small style="font-weight:400;color:#b9c8d8">（至最后在池交易日）</small></th></tr></thead><tbody>');
   const body=[];
-  shown.forEach(s=>{
+  rows.forEach(({s,c})=>{
     // 每个跟踪周期独立占两行（形态描述行 + 涨跌幅行）
-    s.cycles.forEach(c=>{
-      const total=c.final_cum_pct;
-      const tag=s.cycles.length>1?' · 第'+c.pool_id+'期':'';
-      body.push('<tr class="desc-row"><td class="col-name" rowspan="2">'+esc(s.name)+
-        '<small>'+esc(s.code)+tag+'</small></td>');
-      dates.forEach(d=>{
-        const cell=c.days[d];
-        if(!cell){body.push('<td class="cell desc blank"></td>');return;}
-        const bg=HEX[cell.color]||'#FFFFFF', fg=FG[cell.color]||'#000000';
-        const cls='cell desc'+(d===c.entry_date?' is-entry':'')+(d===c.exit_date?' is-exit':'')+
-          (cell.reason?' has-reason':'');
-        body.push('<td class="'+cls+'"'+(cell.reason?' data-code="'+esc(s.code)+'" data-date="'+esc(d)+'"':'')+
-          ' style="background:'+bg+';color:'+fg+';'+
-          (BOLD.has(cell.color)?'font-weight:700;':'')+'">'+esc(cell.desc)+'</td>');
-      });
-      body.push('<td class="col-total" rowspan="2"><span class="total-pct" style="color:'+
-        (total===null||total===undefined?'#888':(total>=0?'#9c3029':'#2f6a1c'))+'">'+
-        fmt(total)+'</span><span class="total-meta">'+esc(c.entry_date)+' → '+esc(c.exit_date)+
-        '<br>基准前收 '+esc(c.entry_prev_close)+'</span></td></tr>');
-      body.push('<tr class="pct-row">');
-      dates.forEach(d=>{
-        const cell=c.days[d];
-        if(!cell){body.push('<td class="cell pct blank"></td>');return;}
-        const bg=HEX[cell.color]||'#FFFFFF', fg=FG[cell.color]||'#000000';
-        const cls='cell pct'+(d===c.entry_date?' is-entry':'')+(d===c.exit_date?' is-exit':'');
-        body.push('<td class="'+cls+'" style="background:'+bg+';color:'+fg+';'+
-          (BOLD.has(cell.color)?'font-weight:700;':'')+'">'+fmt(cell.pct)+'</td>');
-      });
-      body.push('</tr>');
+    const total=c.final_cum_pct;
+    const tag=s.cycles.length>1?' · 第'+c.pool_id+'期':'';
+    body.push('<tr class="desc-row"><td class="col-name" rowspan="2">'+esc(s.name)+
+      '<small>'+esc(s.code)+tag+'</small></td>');
+    dates.forEach(d=>{
+      const cell=c.days[d];
+      if(!cell){body.push('<td class="cell desc blank"></td>');return;}
+      const bg=HEX[cell.color]||'#FFFFFF', fg=FG[cell.color]||'#000000';
+      const cls='cell desc'+(d===c.entry_date?' is-entry':'')+(d===c.exit_date?' is-exit':'')+
+        (cell.reason?' has-reason':'');
+      body.push('<td class="'+cls+'"'+(cell.reason?' data-code="'+esc(s.code)+'" data-date="'+esc(d)+'"':'')+
+        ' style="background:'+bg+';color:'+fg+';'+
+        (BOLD.has(cell.color)?'font-weight:700;':'')+'">'+esc(cell.desc)+'</td>');
     });
+    body.push('<td class="col-total" rowspan="2"><span class="total-pct" style="color:'+
+      (total===null||total===undefined?'#888':(total>=0?'#9c3029':'#2f6a1c'))+'">'+
+      fmt(total)+'</span><span class="total-meta">'+esc(c.entry_date)+' → '+esc(c.exit_date)+
+      '<br>基准前收 '+esc(c.entry_prev_close)+'</span></td></tr>');
+    body.push('<tr class="pct-row">');
+    dates.forEach(d=>{
+      const cell=c.days[d];
+      if(!cell){body.push('<td class="cell pct blank"></td>');return;}
+      const bg=HEX[cell.color]||'#FFFFFF', fg=FG[cell.color]||'#000000';
+      const cls='cell pct'+(d===c.entry_date?' is-entry':'')+(d===c.exit_date?' is-exit':'');
+      body.push('<td class="'+cls+'" style="background:'+bg+';color:'+fg+';'+
+        (BOLD.has(cell.color)?'font-weight:700;':'')+'">'+fmt(cell.pct)+'</td>');
+    });
+    body.push('</tr>');
   });
   wrap.innerHTML=head.join('')+body.join('')+'</tbody></table>';
   syncHScroll();
