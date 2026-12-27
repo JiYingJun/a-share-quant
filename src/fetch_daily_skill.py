@@ -73,6 +73,7 @@ def parse_args() -> argparse.Namespace:
                         help="无代码清单时，从此 parquet 提取代码作为股票池")
     parser.add_argument("--limit", type=int, default=None, help="只处理前 N 只股票（测试用）")
     parser.add_argument("--min-interval", type=float, default=0.2, help="每只股票请求间隔秒数")
+    parser.add_argument("--workers", type=int, default=1, help="并发下载线程数（腾讯源不封IP，可调大）")
     parser.add_argument("--offset", type=int, default=800, help="mootdx 拉取的 K 线根数")
     parser.add_argument("--force", action="store_true", help="已存在的个股文件也重新拉取")
     return parser.parse_args()
@@ -256,28 +257,51 @@ def main() -> None:
         raise RuntimeError("未获得任何股票代码：请用 --codes / --codes-file 指定，或提供 --seed-parquet")
     print(f"数据源：{args.source}；股票数：{len(codes)}")
 
-    ok, failed, from_mootdx, from_tencent = 0, [], 0, 0
-    started = time.time()
-    for i, code in enumerate(codes, 1):
-        fp = stock_file(code, by_stock_dir)
-        if fp.exists() and not args.force:
-            continue
-        time.sleep(args.min_interval)
-        df, used = fetch_one(code, args)
-        if df is not None and not df.empty:
-            df.to_parquet(fp, engine="pyarrow", compression="snappy", index=False)
-            ok += 1
-            if used == "mootdx":
-                from_mootdx += 1
-            elif used == "tencent":
-                from_tencent += 1
-        else:
-            failed.append((code, used))
+    # 待下载列表（跳过已存在且未强制刷新的）
+    pending = [c for c in codes if args.force or not stock_file(c, by_stock_dir).exists()]
+    print(f"待下载 {len(pending)} 只，并发 {args.workers}")
 
-        if i % 20 == 0 or i == len(codes):
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+    import threading
+
+    counter = {"ok": 0, "mootdx": 0, "tencent": 0, "done": 0}
+    failed: list[tuple[str, str]] = []
+    lock = threading.Lock()
+    started = time.time()
+
+    def worker(code: str):
+        fp = stock_file(code, by_stock_dir)
+        try:
+            if args.min_interval:
+                time.sleep(args.min_interval)
+            df, used = fetch_one(code, args)
+            if df is not None and not df.empty:
+                df.to_parquet(fp, engine="pyarrow", compression="snappy", index=False)
+                with lock:
+                    counter["ok"] += 1
+                    if used == "mootdx":
+                        counter["mootdx"] += 1
+                    elif used == "tencent":
+                        counter["tencent"] += 1
+            else:
+                with lock:
+                    failed.append((code, used))
+        except Exception as exc:
+            with lock:
+                failed.append((code, f"exception:{type(exc).__name__}"))
+        with lock:
+            counter["done"] += 1
+            done = counter["done"]
+        if done % 100 == 0 or done == len(pending):
             elapsed = time.time() - started
-            print(f"进度 {i}/{len(codes)} | 成功 {ok}（mootdx {from_mootdx} / 腾讯 {from_tencent}）"
-                  f" | 失败 {len(failed)} | 已用 {elapsed/60:.1f}min")
+            print(f"进度 {done}/{len(pending)} | 成功 {counter['ok']}"
+                  f"（mootdx {counter['mootdx']} / 腾讯 {counter['tencent']}）"
+                  f" | 失败 {len(failed)} | 已用 {elapsed/60:.1f}min", flush=True)
+
+    with ThreadPoolExecutor(max_workers=args.workers) as ex:
+        futures = [ex.submit(worker, c) for c in pending]
+        for f in as_completed(futures):
+            f.result()
 
     if failed:
         print(f"失败 {len(failed)} 只，示例：{failed[:5]}")

@@ -19,6 +19,7 @@ from datetime import date
 from pathlib import Path
 
 import baostock as bs
+import numpy as np
 import pandas as pd
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -36,8 +37,31 @@ MIN_ROWS_PER_DAY = 1000
 KEEP_COLS = [
     "date", "code", "open", "high", "low", "close", "preclose",
     "volume", "amount", "turn", "tradestatus", "pctChg", "isST",
+    "high_pct", "low_pct", "limit_ratio",
 ]
-NUM_COLS = ["open", "high", "low", "close", "preclose", "volume", "amount", "turn", "pctChg"]
+NUM_COLS = [
+    "open", "high", "low", "close", "preclose", "volume", "amount", "turn", "pctChg",
+    "high_pct", "low_pct", "limit_ratio",
+]
+
+
+def add_derived(df: pd.DataFrame) -> pd.DataFrame:
+    """计算涨停比例与盘中最高/最低相对前收涨跌幅（供跟踪池/制表直接判定）。"""
+    df = df.copy()
+    code = df["code"].astype(str)
+    ratio = np.full(len(df), 0.10, dtype=float)
+    ratio[code.str.startswith("bj.").to_numpy()] = 0.30
+    ratio[code.str.startswith(("sz.30", "sh.688")).to_numpy()] = 0.20
+    if "isST" in df.columns:
+        st = df["isST"].astype(str).eq("1").to_numpy()
+        if st.any():
+            d = pd.to_datetime(df["date"]).to_numpy()
+            ratio[st] = np.where(d[st] >= np.datetime64("2026-07-06"), 0.10, 0.05)
+    df["limit_ratio"] = ratio
+    pre = pd.to_numeric(df["preclose"], errors="coerce")
+    df["high_pct"] = (pd.to_numeric(df["high"], errors="coerce") / pre - 1) * 100
+    df["low_pct"] = (pd.to_numeric(df["low"], errors="coerce") / pre - 1) * 100
+    return df
 
 BSERR_BLACKLIST_USER = "10001011"
 BSERR_RECVSOCK_FAIL = "10002007"
@@ -176,10 +200,11 @@ def fetch_one_date(trade_date: str, max_retries: int) -> pd.DataFrame | None:
                 if "code" not in df.columns:
                     return None
                 df = df[df["code"].astype(str).str.startswith(("sh.6", "sz.0", "sz.3"))]
-                df = df[[c for c in KEEP_COLS if c in df.columns]]
                 for col in NUM_COLS:
                     if col in df.columns:
                         df[col] = pd.to_numeric(df[col], errors="coerce")
+                df = add_derived(df)
+                df = df[[c for c in KEEP_COLS if c in df.columns]]
                 return df
             err = str(rs.error_msg)
             if "login" in err.lower() or "未登录" in err:

@@ -1,0 +1,343 @@
+#!/usr/bin/env python3
+"""生成独立跟踪池看板（同目录 HTML + JSON）。
+
+数据来源：主日线 parquet 与 src/track_pool.py 输出的 tracking_pool/。
+页面结构：
+  - 左侧冻结股票名称列；
+  - 中间为统一日期轴、可横向滚动并支持缩放（列宽/字号）的日期列，
+    每只股票两行：第一行 K 线形态描述，第二行当日涨跌幅，按七色护眼配色；
+  - 右侧冻结"跟踪累计涨跌幅"列，以首个涨停前一交易日收盘价为基准，
+    多段跟踪周期默认显示最新一段，可在右侧下拉切换。
+"""
+from __future__ import annotations
+
+import argparse
+import html
+import json
+from datetime import datetime
+from pathlib import Path
+
+import pandas as pd
+
+try:
+    from .build_index import PROJECT_ROOT, load_daily, locate_input
+    from .kline_color import HEX, FG, BOLD
+    from .weekly_snapshot import fetch_names
+except ImportError:
+    from build_index import PROJECT_ROOT, load_daily, locate_input
+    from kline_color import HEX, FG, BOLD
+    from weekly_snapshot import fetch_names
+
+DEFAULT_OUTPUT_DIR = PROJECT_ROOT / "dashboard"
+DEFAULT_TRACKING_ROOT = PROJECT_ROOT / "tracking_pool"
+DEFAULT_START_DATE = "2026-12-01"
+
+
+def parse_args() -> argparse.Namespace:
+    p = argparse.ArgumentParser(description="生成独立跟踪池看板（HTML + 同目录 JSON）")
+    p.add_argument("--input", type=Path, default=None, help="主日线 parquet")
+    p.add_argument("--tracking-root", type=Path, default=DEFAULT_TRACKING_ROOT)
+    p.add_argument("--output-dir", type=Path, default=DEFAULT_OUTPUT_DIR)
+    p.add_argument("--start-date", type=str, default=DEFAULT_START_DATE,
+                   help="只看该日期及之后的跟踪周期与数据（默认 2026-12-01）")
+    p.add_argument("--end-date", type=str, default=None, help="截止日期（默认数据末日）")
+    p.add_argument("--stem", type=str, default="tracking_dashboard", help="输出文件名主干")
+    p.add_argument("--no-name", action="store_true", help="不联网取股票名称，直接用代码")
+    return p.parse_args()
+
+
+def _num(v) -> float | None:
+    try:
+        f = float(v)
+        return None if pd.isna(f) else round(f, 3)
+    except (TypeError, ValueError):
+        return None
+
+
+def build_payload(args: argparse.Namespace) -> dict:
+    daily_path = locate_input(args.input)
+    df = load_daily(daily_path)
+    df["date"] = pd.to_datetime(df["date"]).dt.strftime("%Y-%m-%d")
+    start = args.start_date
+    end = args.end_date or df["date"].max()
+    df = df[(df["date"] >= start) & (df["date"] <= end)]
+    dates = sorted(df["date"].unique())
+    if not dates:
+        raise RuntimeError(f"{start} 至 {end} 无日线数据")
+
+    summary_path = args.tracking_root / "tracking_summary.parquet"
+    if not summary_path.exists():
+        raise RuntimeError(f"未找到跟踪池汇总：{summary_path}")
+    summary = pd.read_parquet(summary_path)
+    if summary.empty:
+        raise RuntimeError("跟踪池汇总为空，请先运行 python3 src/track_pool.py")
+    summary = summary[(summary["entry_date"].astype(str) >= start)
+                      & (summary["entry_date"].astype(str) <= end)].copy()
+    if summary.empty:
+        raise RuntimeError(f"{start} 至 {end} 没有跟踪周期，请先运行 python3 src/track_pool.py")
+
+    by_code_dir = args.tracking_root / "by_code"
+    records: dict[str, dict] = {}
+    for _, s in summary.sort_values(["code", "entry_date", "pool_id"]).iterrows():
+        code = str(s["code"])
+        fp = by_code_dir / str(s["file"])
+        if not fp.exists():
+            continue
+        seg = pd.read_parquet(fp)
+        days = {}
+        for _, r in seg.iterrows():
+            d = str(r["date"])[:10]
+            if d < start or d > end:
+                continue
+            days[d] = {
+                "desc": "" if pd.isna(r.get("pattern_desc")) else str(r["pattern_desc"]),
+                "pct": _num(r.get("pctChg")),
+                "color": str(r.get("color_code") or "n"),
+            }
+        if not days:
+            continue
+        cycle = {
+            "pool_id": int(s["pool_id"]),
+            "entry_date": str(s["entry_date"])[:10],
+            "exit_date": str(s["exit_date"])[:10],
+            "last_signal_date": str(s.get("last_signal_date") or s["entry_date"])[:10],
+            "entry_prev_close": _num(s.get("entry_prev_close")),
+            "final_cum_pct": _num(s.get("final_cum_pct")),
+            "max_cum_pct": _num(s.get("max_cum_pct")),
+            "min_cum_pct": _num(s.get("min_cum_pct")),
+            "exit_reason": str(s.get("exit_reason") or ""),
+            "duration": int(s.get("duration") or len(days)),
+            "days": days,
+        }
+        records.setdefault(code, {"code": code, "name": code, "cycles": []})["cycles"].append(cycle)
+
+    if not records:
+        raise RuntimeError("没有可展示的跟踪明细，请检查 tracking_pool/by_code")
+
+    codes = sorted(records)
+    names = {} if args.no_name else fetch_names(codes)
+    for code in codes:
+        records[code]["name"] = names.get(code, code)
+    stocks = [records[c] for c in codes]
+
+    return {
+        "meta": {
+            "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "data_start": dates[0],
+            "data_end": dates[-1],
+            "dates": dates,
+            "stock_count": len(stocks),
+            "cycle_count": sum(len(s["cycles"]) for s in stocks),
+            "color": {"HEX": HEX, "FG": FG, "BOLD": sorted(BOLD)},
+        },
+        "stocks": stocks,
+    }
+
+
+HTML_TEMPLATE = """<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>跟踪池形态看板 · __TITLE__</title>
+<style>
+:root{
+  --col-w:136px;
+  --font-size:12px;
+  --name-w:132px;
+  --total-w:176px;
+  --border:#d8dde3;
+  --head-bg:#263445;
+  --head-fg:#f3f6fa;
+}
+*{box-sizing:border-box}
+body{margin:0;background:#f5f7fa;color:#22303e;
+     font-family:"PingFang SC","Microsoft YaHei",system-ui,sans-serif;font-size:var(--font-size)}
+header{position:sticky;top:0;z-index:20;background:#fff;border-bottom:1px solid var(--border);
+       padding:10px 16px;display:flex;flex-wrap:wrap;align-items:center;gap:14px;
+       box-shadow:0 1px 4px rgba(20,40,60,.06)}
+header h1{font-size:17px;margin:0 8px 0 0;color:#1b2b3b}
+.meta{color:#66788a;font-size:12px}
+.toolbar{margin-left:auto;display:flex;align-items:center;gap:8px;font-size:12px}
+.toolbar input[type=range]{width:150px;accent-color:#3b6ea5}
+.toolbar button{border:1px solid #c6d2de;background:#fff;border-radius:4px;padding:3px 9px;
+                cursor:pointer;color:#22303e;white-space:nowrap}
+.toolbar button:hover{background:#eef3f8}
+.toolbar input[type=search]{border:1px solid #c6d2de;border-radius:4px;padding:4px 8px;width:150px}
+#zoom-val{min-width:38px;text-align:right;font-variant-numeric:tabular-nums}
+.wrap{overflow:auto;max-height:calc(100vh - 62px);padding:0 12px 16px}
+table{border-collapse:separate;border-spacing:0;table-layout:fixed;width:max-content;
+      background:#fff;box-shadow:0 2px 10px rgba(20,40,60,.08)}
+th,td{border-right:1px solid var(--border);border-bottom:1px solid var(--border);
+      padding:4px 6px;vertical-align:middle;text-align:center;overflow:hidden;
+      font-size:var(--font-size)}
+thead th{position:sticky;top:0;z-index:6;background:var(--head-bg);color:var(--head-fg);
+         height:42px;font-weight:600}
+thead th.col-name{left:0;z-index:9;width:var(--name-w);min-width:var(--name-w)}
+thead th.col-total{right:0;z-index:9;width:var(--total-w);min-width:var(--total-w)}
+th.col-date{width:var(--col-w);min-width:var(--col-w)}
+th.col-date small{display:block;font-size:10px;font-weight:400;color:#b9c8d8;margin-top:2px}
+th.col-date.is-entry{background:#3d5a78}
+tbody tr{height:34px}
+tbody tr.desc-row td{height:auto;min-height:44px}
+tbody td.col-name{position:sticky;left:0;z-index:4;background:#f1f4f8;font-weight:700;
+                  width:var(--name-w);min-width:var(--name-w);text-align:left;
+                  padding-left:10px;line-height:1.25}
+tbody td.col-name small{display:block;font-weight:400;color:#7b8b9c;font-size:10px}
+tbody td.col-total{position:sticky;right:0;z-index:4;background:#fbfcfd;
+                   width:var(--total-w);min-width:var(--total-w);line-height:1.35}
+tbody td.cell{width:var(--col-w);min-width:var(--col-w);max-width:var(--col-w)}
+td.desc{white-space:pre-line;text-align:left;line-height:1.25;word-break:break-all}
+td.pct{font-variant-numeric:tabular-nums;white-space:nowrap}
+td.blank{background:#FFFFFF!important}
+td.is-entry{box-shadow:inset 3px 0 0 #d98a2b}
+td.is-exit{box-shadow:inset -3px 0 0 #5b8dbd}
+.total-pct{font-size:calc(var(--font-size) + 3px);font-weight:700;font-variant-numeric:tabular-nums}
+.total-meta{display:block;color:#7a8b9c;font-size:10px;margin-top:2px}
+.cycle-select{margin-top:4px;width:96%;font-size:11px;border:1px solid #c9d5e1;border-radius:3px;
+              background:#fff;color:#263445;padding:1px 2px}
+.legend{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0 0;font-size:11px;color:#66788a}
+.legend span{border-radius:3px;padding:1px 6px}
+#msg{padding:24px;color:#a33;font-size:14px}
+</style>
+</head>
+<body>
+<header>
+  <h1>跟踪池形态看板</h1>
+  <div class="meta" id="meta"></div>
+  <div class="toolbar">
+    <input type="search" id="filter" placeholder="筛选名称/代码">
+    <label>列缩放 <input type="range" id="zoom" min="70" max="220" step="5" value="100">
+      <span id="zoom-val">100%</span></label>
+    <button id="zoom-out" title="缩小">−</button>
+    <button id="zoom-in" title="放大">＋</button>
+    <button id="zoom-reset">重置</button>
+  </div>
+</header>
+<div class="legend" id="legend"></div>
+<div class="wrap" id="wrap"><div id="msg">加载数据中…</div></div>
+<script>
+let DATA=null, PICK={};
+const WD=['日','一','二','三','四','五','六'];
+const HEX=__HEX__, FG=__FG__, BOLD=new Set(__BOLD__);
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const fmt=p=>(p===null||p===undefined||Number.isNaN(p))?'':(p>0?'+':'')+Number(p).toFixed(2)+'%';
+
+function setZoom(pct){
+  pct=Math.max(70,Math.min(220,Math.round(pct/5)*5));
+  document.documentElement.style.setProperty('--col-w',Math.round(136*pct/100)+'px');
+  document.documentElement.style.setProperty('--font-size',Math.max(10,Math.min(18,12*pct/100)).toFixed(1)+'px');
+  document.getElementById('zoom').value=pct;
+  document.getElementById('zoom-val').textContent=pct+'%';
+}
+
+function render(){
+  const wrap=document.getElementById('wrap');
+  const dates=DATA.meta.dates, stocks=DATA.stocks;
+  const kw=(document.getElementById('filter').value||'').trim().toLowerCase();
+  const shown=stocks.filter(s=>!kw||s.name.toLowerCase().includes(kw)||s.code.toLowerCase().includes(kw));
+  if(!shown.length){wrap.innerHTML='<div id="msg">没有匹配的股票</div>';return;}
+  const head=['<table><thead><tr><th class="col-name">股票名称 / 代码</th>'];
+  dates.forEach(d=>{
+    const dt=new Date(d+'T00:00:00');
+    head.push('<th class="col-date">'+d.slice(5)+'<small>周'+WD[dt.getDay()]+'</small></th>');
+  });
+  head.push('<th class="col-total">自首个涨停起累计涨跌幅<br><small style="font-weight:400;color:#b9c8d8">（至最后在池交易日）</small></th></tr></thead><tbody>');
+  const body=[];
+  shown.forEach(s=>{
+    if(!PICK[s.code]||!s.cycles.some(c=>c.pool_id===PICK[s.code])) PICK[s.code]=s.cycles[s.cycles.length-1].pool_id;
+    const c=s.cycles.find(x=>x.pool_id===PICK[s.code])||s.cycles[s.cycles.length-1];
+    const opt=s.cycles.map(x=>'<option value="'+x.pool_id+'"'+(x.pool_id===c.pool_id?' selected':'')+
+      '>第'+x.pool_id+'期 '+x.entry_date.slice(5)+'~'+x.exit_date.slice(5)+'</option>').join('');
+    const total=c.final_cum_pct;
+    body.push('<tr class="desc-row"><td class="col-name" rowspan="2">'+esc(s.name)+
+      '<small>'+esc(s.code)+' · 共'+s.cycles.length+'期</small></td>');
+    dates.forEach(d=>{
+      const cell=c.days[d];
+      if(!cell){body.push('<td class="cell desc blank"></td>');return;}
+      const bg=HEX[cell.color]||'#FFFFFF', fg=FG[cell.color]||'#000000';
+      const cls='cell desc'+(d===c.entry_date?' is-entry':'')+(d===c.exit_date?' is-exit':'');
+      body.push('<td class="'+cls+'" style="background:'+bg+';color:'+fg+';'+
+        (BOLD.has(cell.color)?'font-weight:700;':'')+'">'+esc(cell.desc)+'</td>');
+    });
+    body.push('<td class="col-total" rowspan="2"><span class="total-pct" style="color:'+
+      (total===null||total===undefined?'#888':(total>=0?'#9c3029':'#2f6a1c'))+'">'+
+      fmt(total)+'</span><span class="total-meta">'+esc(c.entry_date)+' → '+esc(c.exit_date)+
+      '<br>基准前收 '+esc(c.entry_prev_close)+'</span>'+
+      (s.cycles.length>1?'<select class="cycle-select" data-code="'+esc(s.code)+'">'+opt+'</select>':'')+
+      '</td></tr>');
+    body.push('<tr class="pct-row">');
+    dates.forEach(d=>{
+      const cell=c.days[d];
+      if(!cell){body.push('<td class="cell pct blank"></td>');return;}
+      const bg=HEX[cell.color]||'#FFFFFF', fg=FG[cell.color]||'#000000';
+      const cls='cell pct'+(d===c.entry_date?' is-entry':'')+(d===c.exit_date?' is-exit':'');
+      body.push('<td class="'+cls+'" style="background:'+bg+';color:'+fg+';'+
+        (BOLD.has(cell.color)?'font-weight:700;':'')+'">'+fmt(cell.pct)+'</td>');
+    });
+    body.push('</tr>');
+  });
+  wrap.innerHTML=head.join('')+body.join('')+'</tbody></table>';
+  wrap.querySelectorAll('.cycle-select').forEach(el=>el.addEventListener('change',e=>{
+    PICK[e.target.dataset.code]=Number(e.target.value);render();
+  }));
+}
+
+fetch('./__JSON__').then(r=>{if(!r.ok)throw new Error('HTTP '+r.status);return r.json();})
+ .then(d=>{
+   DATA=d;
+   document.getElementById('meta').textContent=
+     '区间 '+d.meta.data_start+' ~ '+d.meta.data_end+' · '+d.meta.stock_count+' 只股票 · '+
+     d.meta.cycle_count+' 个跟踪周期 · 生成于 '+d.meta.generated_at;
+   const names={o:'一字涨停',y:'涨停',b:'曾涨停',u:'跌停',w:'曾跌停',p:'阳线',g:'阴线',h:'停牌',n:'无数据'};
+   document.getElementById('legend').innerHTML=Object.keys(names).map(k=>
+     '<span style="background:'+HEX[k]+';color:'+FG[k]+'">'+names[k]+'</span>').join('');
+   render();
+ }).catch(err=>{
+   document.getElementById('msg').innerHTML='加载 __JSON__ 失败：'+esc(err.message)+
+     '<br>本页面需与 JSON 同目录并通过本地 HTTP 服务打开，例如：<code>python3 -m http.server 8080</code>';
+ });
+
+document.getElementById('filter').addEventListener('input',()=>{if(DATA)render();});
+document.getElementById('zoom').addEventListener('input',e=>setZoom(Number(e.target.value)));
+document.getElementById('zoom-in').addEventListener('click',()=>setZoom(Number(document.getElementById('zoom').value)+15));
+document.getElementById('zoom-out').addEventListener('click',()=>setZoom(Number(document.getElementById('zoom').value)-15));
+document.getElementById('zoom-reset').addEventListener('click',()=>setZoom(100));
+setZoom(100);
+</script>
+</body>
+</html>
+"""
+
+
+def build_html(payload: dict, json_name: str) -> str:
+    meta = payload["meta"]
+    title = f"{meta['data_start']}_{meta['data_end']}"
+    return (HTML_TEMPLATE
+            .replace("__TITLE__", html.escape(title))
+            .replace("__JSON__", html.escape(json_name))
+            .replace("__HEX__", json.dumps(meta["color"]["HEX"], ensure_ascii=False))
+            .replace("__FG__", json.dumps(meta["color"]["FG"], ensure_ascii=False))
+            .replace("__BOLD__", json.dumps(meta["color"]["BOLD"], ensure_ascii=False)))
+
+
+def main() -> None:
+    args = parse_args()
+    payload = build_payload(args)
+    out_dir: Path = args.output_dir.resolve()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    json_name = f"{args.stem}.json"
+    html_name = f"{args.stem}.html"
+    (out_dir / json_name).write_text(
+        json.dumps(payload, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+    (out_dir / html_name).write_text(build_html(payload, json_name), encoding="utf-8")
+    print(f"输出目录：{out_dir}")
+    print(f"  HTML：{out_dir / html_name}")
+    print(f"  JSON：{out_dir / json_name}")
+    print(f"  区间 {payload['meta']['data_start']} ~ {payload['meta']['data_end']}，"
+          f"交易日 {len(payload['meta']['dates'])}，"
+          f"股票 {payload['meta']['stock_count']} 只，跟踪周期 {payload['meta']['cycle_count']} 个")
+
+
+if __name__ == "__main__":
+    main()
