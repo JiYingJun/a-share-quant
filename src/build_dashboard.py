@@ -30,6 +30,9 @@ DEFAULT_OUTPUT_DIR = PROJECT_ROOT / "dashboard"
 DEFAULT_TRACKING_ROOT = PROJECT_ROOT / "tracking_pool"
 DEFAULT_REASONS_DIR = PROJECT_ROOT / "data" / "limit_reasons"
 DEFAULT_START_DATE = "2026-12-01"
+RECORD_FILE_NAME = "操作记录.json"
+RECORD_DESCRIPTION = ("龙图腾看板操作记录：保存排序、标签、筛选、搜索词、起始日期与缩放等操作历史；"
+                      "由看板「导出记录」下载并覆盖此文件，生成/更新看板时自动读取。")
 
 
 def fetch_names(codes: list[str]) -> dict[str, str]:
@@ -251,6 +254,18 @@ CHANGELOG = [
             "需要更新数据时手动运行 python3 src/update_daily.py，完成后重新打开看板即可。",
         ],
     },
+    {
+        "version": "v2026.12.27.18",
+        "type": "新增功能",
+        "title": "操作记录文件与导入导出",
+        "desc": "规则：看板操作（排序调整/重置、周期标签与自定义标签、标签筛选、名称搜索词、起始日期、缩放比例）逐条追加到操作历史；生成看板时自动检测 dashboard/操作记录.json，存在则内嵌读取，不存在则新建空记录文件；加载时以记录文件历史为准，忽略浏览器本地旧记录。",
+        "steps": [
+            "在工具栏操作排序、标签、筛选、搜索词、起始日期或缩放，变更自动写入浏览器本地操作历史。",
+            "点击工具栏「导出记录」下载 操作记录.json，将其放入 dashboard/ 目录覆盖原文件。",
+            "更新或重新生成看板时，会自动读取 dashboard/操作记录.json 并内嵌到看板中，下次打开按该记录重放全部操作。",
+            "点击「导入记录」选择任一操作记录文件，可立即按该文件重放全部操作历史。",
+        ],
+    },
 ]
 DASHBOARD_VERSION = CHANGELOG[-1]["version"]
 
@@ -423,6 +438,35 @@ def build_payload(args: argparse.Namespace) -> dict:
     }
 
 
+def load_or_create_record(out_dir: Path) -> dict:
+    """读取看板同目录的操作记录文件；不存在时新建空记录文件。"""
+    path = out_dir / RECORD_FILE_NAME
+    default = {
+        "version": 1,
+        "description": RECORD_DESCRIPTION,
+        "updated_at": None,
+        "history": [],
+    }
+    if path.exists():
+        try:
+            obj = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(obj, dict):
+                history = obj.get("history")
+                return {
+                    "version": obj.get("version", 1),
+                    "description": obj.get("description", RECORD_DESCRIPTION),
+                    "updated_at": obj.get("updated_at"),
+                    "history": history if isinstance(history, list) else [],
+                }
+            print(f"警告：操作记录文件格式异常，按空记录处理：{path}")
+        except Exception as exc:
+            print(f"警告：操作记录文件读取失败（{exc}），按空记录处理：{path}")
+        return default
+    path.write_text(json.dumps(default, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    print(f"已新建操作记录文件：{path}")
+    return default
+
+
 HTML_TEMPLATE = """<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
@@ -525,6 +569,7 @@ th.col-name .th-name{display:flex;flex-direction:column;align-items:center;gap:3
 .tag-btn.tag-switch{background:#f0e1f8;color:#5b2c7d;border-color:#c9a7df}
 .tag-btn.tag-follow{background:#eceff1;color:#4e5b66;border-color:#b8c2ca}
 .tag-btn.tag-arb{background:#dfefff;color:#1f4f85;border-color:#9cc0e3}
+.tag-btn.tag-pos{background:#fff7cc;color:#755a00;border-color:#e3ce7a}
 .tag-btn.tag-custom{background:#dff3ef;color:#1d6455;border-color:#96cfc3}
 .tagpop{position:fixed;z-index:100;display:none;background:#fff;border:1px solid #c4d1de;
         border-radius:6px;padding:8px;box-shadow:0 6px 20px rgba(20,40,60,.22);
@@ -622,6 +667,9 @@ tbody tr.dragging td{opacity:.35}
     <button id="zoom-in" title="放大">＋</button>
     <button id="zoom-reset">重置</button>
     <button id="order-reset" title="清除自定义排序，恢复按起始日期排序">重置排序</button>
+    <button id="record-export" title="下载操作记录文件，保存到 dashboard/操作记录.json">导出记录</button>
+    <button id="record-import" title="选择 dashboard/操作记录.json 并重放其中全部操作">导入记录</button>
+    <input type="file" id="record-file" accept=".json,application/json" hidden>
   </div>
 </header>
 <div class="wrap" id="wrap"><div id="msg">加载数据中…</div></div>
@@ -653,10 +701,106 @@ let DATA=null, REASON={};
 const INLINE_DATA=__INLINE_DATA__;
 const DASHBOARD_VERSION=__VERSION__;
 const CHANGELOG=__CHANGELOG__;
+const INLINE_RECORD=__INLINE_RECORD__;
+const HISTORY_KEY='longtutu_operation_history_v1';
+let OP_HISTORY=[], REPLAYING=false;
 const WD=['日','一','二','三','四','五','六'];
 const HEX=__HEX__, FG=__FG__, BOLD=new Set(__BOLD__);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const fmt=p=>(p===null||p===undefined||Number.isNaN(p))?'':(p>0?'+':'')+Number(p).toFixed(2)+'%';
+
+function nowStr(){
+  const d=new Date(), p=n=>String(n).padStart(2,'0');
+  return d.getFullYear()+'-'+p(d.getMonth()+1)+'-'+p(d.getDate())+' '+
+    p(d.getHours())+':'+p(d.getMinutes())+':'+p(d.getSeconds());
+}
+function saveHistory(){try{localStorage.setItem(HISTORY_KEY,JSON.stringify(OP_HISTORY));}catch(e){}}
+function pushOp(op){if(REPLAYING) return; OP_HISTORY.push(Object.assign({time:nowStr()},op)); saveHistory();}
+function normalizeHistory(arr){
+  if(!Array.isArray(arr)) return [];
+  return arr.filter(x=>x&&typeof x==='object'&&!Array.isArray(x));
+}
+function saveAllState(){
+  saveOrder(); saveTags(); saveCustomTags(); saveTagFilter();
+  const inp=document.getElementById('filter');
+  try{localStorage.setItem(NAME_FILTER_KEY,inp?(inp.value||''):'');}catch(e){}
+}
+function resetStateFromDefaults(){
+  CUSTOM_ORDER=[]; TAGS={}; CUSTOM_TAGS=[]; TAG_FILTER=[];
+  const inp=document.getElementById('filter'); if(inp) inp.value='';
+  const sd=document.getElementById('start-date');
+  if(DATA&&sd){const ds=DATA.meta.dates; sd.value=ds[Math.max(0,ds.length-30)];}
+  setZoom(100);
+}
+function applyOp(op){
+  if(!op||typeof op!=='object') return;
+  switch(op.type){
+    case 'order_move':
+    case 'order_set':
+      if(Array.isArray(op.order)) CUSTOM_ORDER=op.order.filter(x=>typeof x==='string');
+      break;
+    case 'order_reset': CUSTOM_ORDER=[]; break;
+    case 'tag_set':
+      if(typeof op.key==='string'){
+        if(op.tag) TAGS[op.key]=String(op.tag).slice(0,10); else delete TAGS[op.key];
+      }
+      break;
+    case 'tag_clear': if(typeof op.key==='string') delete TAGS[op.key]; break;
+    case 'custom_tag_add':
+      if(typeof op.tag==='string'&&op.tag&&!CUSTOM_TAGS.includes(op.tag)) CUSTOM_TAGS.push(op.tag);
+      break;
+    case 'tag_filter_set':
+      if(Array.isArray(op.tags)) TAG_FILTER=op.tags.filter(x=>typeof x==='string');
+      break;
+    case 'name_filter_set': {
+      const inp=document.getElementById('filter'); if(inp) inp.value=typeof op.value==='string'?op.value:'';
+      break;
+    }
+    case 'start_date_set': {
+      const sd=document.getElementById('start-date'); if(sd&&typeof op.value==='string') sd.value=op.value;
+      break;
+    }
+    case 'zoom_set': if(typeof op.value==='number') setZoom(op.value); break;
+  }
+}
+function replayHistory(){
+  REPLAYING=true;
+  try{OP_HISTORY.forEach(applyOp);} finally {REPLAYING=false;}
+}
+function historyPrefixMatch(big,small){
+  if(small.length>big.length) return false;
+  for(let i=0;i<small.length;i++){if(JSON.stringify(big[i])!==JSON.stringify(small[i])) return false;}
+  return true;
+}
+function legacyStateOps(){
+  const ops=[];
+  if(CUSTOM_ORDER.length) ops.push({type:'order_set', order:CUSTOM_ORDER.slice()});
+  CUSTOM_TAGS.forEach(t=>ops.push({type:'custom_tag_add', tag:t}));
+  Object.keys(TAGS).forEach(k=>{if(TAGS[k]) ops.push({type:'tag_set', key:k, tag:TAGS[k]});});
+  if(TAG_FILTER.length) ops.push({type:'tag_filter_set', tags:TAG_FILTER.slice()});
+  const inp=document.getElementById('filter');
+  if(inp&&inp.value) ops.push({type:'name_filter_set', value:inp.value});
+  const t=nowStr();
+  return ops.map(op=>Object.assign({time:t},op));
+}
+function initOperationHistory(){
+  const embedded=normalizeHistory(INLINE_RECORD&&Array.isArray(INLINE_RECORD.history)?INLINE_RECORD.history:[]);
+  let local=[];
+  try{local=normalizeHistory(JSON.parse(localStorage.getItem(HISTORY_KEY)||'[]'));}catch(e){local=[];}
+  if(embedded.length){
+    // 记录文件优先：仅当本地历史是在记录文件基础上继续追加时保留新增部分，否则以记录文件为准
+    OP_HISTORY=(local.length>embedded.length&&historyPrefixMatch(local,embedded))?local:embedded.slice();
+  }else if(local.length){
+    OP_HISTORY=local;
+  }else{
+    OP_HISTORY=legacyStateOps();
+  }
+  resetStateFromDefaults();
+  replayHistory();
+  constrainStartDate();
+  saveAllState(); saveHistory();
+  render();
+}
 
 function syncHScroll(){
   const wrap=document.getElementById('wrap'), hs=document.getElementById('hscroll');
@@ -1018,6 +1162,7 @@ function applyDragOrder(dragKey,targetKey,after){
   if(to<0){CUSTOM_ORDER.push(dragKey);}
   else{if(after) to+=1; CUSTOM_ORDER.splice(to,0,dragKey);}
   saveOrder();
+  pushOp({type:'order_move', key:dragKey, target:targetKey, after:!!after, order:CUSTOM_ORDER.slice()});
   return true;
 }
 
@@ -1128,7 +1273,7 @@ function onDocMouseUp(e){
   }
 }
 
-const PRESET_TAGS=['先于','补涨','切换','跟风','套利'];
+const PRESET_TAGS=['先于','补涨','切换','跟风','套利','卡位'];
 const TAGS_KEY='longtutu_cycle_tags_v1';
 const CUSTOM_TAGS_KEY='longtutu_custom_tags_v1';
 const TAG_FILTER_KEY='longtutu_tag_filter_v1';
@@ -1136,7 +1281,7 @@ const NAME_FILTER_KEY='longtutu_name_filter_v1';
 let TAGS={}, CUSTOM_TAGS=[], TAG_FILTER=[], TAG_PICK_KEY=null;
 
 function tagClass(t){
-  return ({'先于':'tag-pre','补涨':'tag-add','切换':'tag-switch','跟风':'tag-follow','套利':'tag-arb'})[t]||'tag-custom';
+  return ({'先于':'tag-pre','补涨':'tag-add','切换':'tag-switch','跟风':'tag-follow','套利':'tag-arb','卡位':'tag-pos'})[t]||'tag-custom';
 }
 function loadTagState(){
   try{const v=JSON.parse(localStorage.getItem(TAGS_KEY)||'{}'); TAGS=(v&&typeof v==='object'&&!Array.isArray(v))?v:{};}catch(e){TAGS={};}
@@ -1197,13 +1342,22 @@ function openTagPick(anchor){
 }
 function setCycleTag(key,tag){
   if(!key) return;
+  const prev=TAGS[key]||'';
+  tag=tag||'';
+  if(tag===prev){closeTagPick(); return;}
   if(tag) TAGS[key]=tag; else delete TAGS[key];
-  saveTags(); closeTagPick(); render();
+  saveTags();
+  if(tag) pushOp({type:'tag_set', key, tag, prev});
+  else pushOp({type:'tag_clear', key, prev});
+  closeTagPick(); render();
 }
 function addCustomTag(raw){
   const t=String(raw||'').trim().slice(0,10);
   if(!t) return '';
-  if(!PRESET_TAGS.includes(t)&&!CUSTOM_TAGS.includes(t)){CUSTOM_TAGS.push(t); saveCustomTags();}
+  if(!PRESET_TAGS.includes(t)&&!CUSTOM_TAGS.includes(t)){
+    CUSTOM_TAGS.push(t); saveCustomTags();
+    pushOp({type:'custom_tag_add', tag:t});
+  }
   return t;
 }
 
@@ -1253,8 +1407,9 @@ function initData(d){
 loadOrder();
 loadTagState();
 initData(INLINE_DATA);
+initOperationHistory();
 
-function setStartDate(v){document.getElementById('start-date').value=v;hideTip();render();}
+function setStartDate(v){document.getElementById('start-date').value=v;hideTip();pushOp({type:'start_date_set', value:v});render();}
 document.getElementById('start-date').addEventListener('change',e=>setStartDate(e.target.value));
 document.querySelectorAll('.date-range button[data-range]').forEach(b=>b.addEventListener('click',()=>{
   if(!DATA)return;
@@ -1266,14 +1421,34 @@ document.querySelectorAll('.date-range button[data-range]').forEach(b=>b.addEven
   else v=ds[0];
   setStartDate(v);
 }));
+let NAME_FILTER_TIMER=null;
+function logNameFilter(value){
+  if(NAME_FILTER_TIMER){clearTimeout(NAME_FILTER_TIMER); NAME_FILTER_TIMER=null;}
+  NAME_FILTER_TIMER=setTimeout(()=>{
+    NAME_FILTER_TIMER=null;
+    const inp=document.getElementById('filter');
+    const v=inp?(inp.value||''):'';
+    if(v===value) pushOp({type:'name_filter_set', value:v});
+  },500);
+}
+function flushNameFilter(){
+  if(!NAME_FILTER_TIMER) return;
+  clearTimeout(NAME_FILTER_TIMER); NAME_FILTER_TIMER=null;
+  const inp=document.getElementById('filter');
+  pushOp({type:'name_filter_set', value:inp?(inp.value||''):''});
+}
 document.getElementById('filter').addEventListener('input',e=>{
-  try{localStorage.setItem(NAME_FILTER_KEY,e.target.value||'');}catch(err){}
+  const v=e.target.value||'';
+  try{localStorage.setItem(NAME_FILTER_KEY,v);}catch(err){}
+  logNameFilter(v);
   if(DATA) render();
 });
+function setZoomLogged(pct){setZoom(pct); pushOp({type:'zoom_set', value:Number(document.getElementById('zoom').value)});}
 document.getElementById('zoom').addEventListener('input',e=>setZoom(Number(e.target.value)));
-document.getElementById('zoom-in').addEventListener('click',()=>setZoom(Number(document.getElementById('zoom').value)+15));
-document.getElementById('zoom-out').addEventListener('click',()=>setZoom(Number(document.getElementById('zoom').value)-15));
-document.getElementById('zoom-reset').addEventListener('click',()=>setZoom(100));
+document.getElementById('zoom').addEventListener('change',e=>pushOp({type:'zoom_set', value:Number(e.target.value)}));
+document.getElementById('zoom-in').addEventListener('click',()=>setZoomLogged(Number(document.getElementById('zoom').value)+15));
+document.getElementById('zoom-out').addEventListener('click',()=>setZoomLogged(Number(document.getElementById('zoom').value)-15));
+document.getElementById('zoom-reset').addEventListener('click',()=>setZoomLogged(100));
 document.getElementById('wrap').addEventListener('scroll',()=>{
   const wrap=document.getElementById('wrap'), hs=document.getElementById('hscroll');
   if(hs.scrollLeft!==wrap.scrollLeft) hs.scrollLeft=wrap.scrollLeft;
@@ -1298,11 +1473,11 @@ document.getElementById('tagfilter-pop').addEventListener('change',e=>{
   const t=cb.dataset.tag;
   if(cb.checked){if(!TAG_FILTER.includes(t)) TAG_FILTER.push(t);}
   else{TAG_FILTER=TAG_FILTER.filter(x=>x!==t);}
-  saveTagFilter(); render();
+  saveTagFilter(); pushOp({type:'tag_filter_set', tags:TAG_FILTER.slice()}); render();
 });
 document.getElementById('tagfilter-pop').addEventListener('click',e=>{
   if(e.target.id!=='tagfilter-clear') return;
-  TAG_FILTER=[]; saveTagFilter();
+  TAG_FILTER=[]; saveTagFilter(); pushOp({type:'tag_filter_set', tags:[]});
   document.querySelectorAll('#tagfilter-pop input[data-tag]').forEach(c=>{c.checked=false;});
   render();
 });
@@ -1338,6 +1513,7 @@ document.getElementById('order-reset').addEventListener('click',()=>{
   if(!DATA) return;
   CUSTOM_ORDER=[];
   try{localStorage.removeItem(ORDER_KEY);}catch(e){}
+  pushOp({type:'order_reset', order:[]});
   render();
 });
 document.getElementById('kclose').addEventListener('click',closeKline);
@@ -1350,8 +1526,46 @@ document.addEventListener('click',e=>{if(!e.target.closest('td.desc.has-reason')
 document.addEventListener('keydown',e=>{if(e.key==='Escape'){hideTip();if(KSTATE)closeKline();closeChangelog();closeTagPops();}});
 document.getElementById('wrap').addEventListener('scroll',hideTip);
 window.addEventListener('resize',()=>{hideTip();closeTagPops();if(KSTATE)drawKline();});
-setZoom(100);
 renderChangelog();
+const RECORD_DEFAULT_DESC='龙图腾看板操作记录：保存排序、标签、筛选、搜索词、起始日期与缩放等操作历史；由看板「导出记录」下载并覆盖此文件，生成/更新看板时自动读取。';
+function exportRecord(){
+  flushNameFilter();
+  const rec={
+    version:1,
+    description:(INLINE_RECORD&&INLINE_RECORD.description)||RECORD_DEFAULT_DESC,
+    updated_at:new Date().toISOString(),
+    history:OP_HISTORY.slice()
+  };
+  const blob=new Blob([JSON.stringify(rec,null,2)+'\n'],{type:'application/json'});
+  const a=document.createElement('a');
+  const url=URL.createObjectURL(blob);
+  a.href=url; a.download='操作记录.json';
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(()=>URL.revokeObjectURL(url),1000);
+}
+function importRecordText(text){
+  let obj;
+  try{obj=JSON.parse(text);}catch(e){alert('记录文件不是有效的 JSON：'+e.message); return;}
+  const arr=Array.isArray(obj&&obj.history)?obj.history:(Array.isArray(obj)?obj:null);
+  if(!arr){alert('记录文件格式无效：缺少 history 数组'); return;}
+  OP_HISTORY=normalizeHistory(arr);
+  resetStateFromDefaults();
+  replayHistory();
+  constrainStartDate();
+  saveAllState(); saveHistory();
+  render();
+  alert('已导入操作记录，共 '+OP_HISTORY.length+' 条，并重放全部操作。');
+}
+document.getElementById('record-export').addEventListener('click',exportRecord);
+document.getElementById('record-import').addEventListener('click',()=>{const f=document.getElementById('record-file'); if(f) f.click();});
+document.getElementById('record-file').addEventListener('change',e=>{
+  const file=e.target.files&&e.target.files[0];
+  if(!file) return;
+  const reader=new FileReader();
+  reader.onload=()=>{try{importRecordText(String(reader.result||''));}finally{e.target.value='';}};
+  reader.onerror=()=>{alert('读取记录文件失败'); e.target.value='';};
+  reader.readAsText(file,'utf-8');
+});
 document.getElementById('changelog-btn').addEventListener('click',openChangelog);
 document.getElementById('clclose').addEventListener('click',closeChangelog);
 document.getElementById('clmodal').addEventListener('mousedown',e=>{if(e.target.id==='clmodal')closeChangelog();});
@@ -1361,7 +1575,7 @@ document.getElementById('clmodal').addEventListener('mousedown',e=>{if(e.target.
 """
 
 
-def build_html(payload: dict) -> str:
+def build_html(payload: dict, record: dict | None = None) -> str:
     meta = payload["meta"]
     title = f"{meta['data_start']}_{meta['data_end']}"
     inline = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
@@ -1370,6 +1584,8 @@ def build_html(payload: dict) -> str:
                     .replace("\u2029", "\\u2029"))
     changelog_json = (json.dumps(CHANGELOG, ensure_ascii=False, separators=(",", ":"))
                       .replace("</", "<\\/"))
+    record_json = (json.dumps(record or {}, ensure_ascii=False, separators=(",", ":"))
+                   .replace("</", "<\\/"))
     return (HTML_TEMPLATE
             .replace("__TITLE__", html.escape(title))
             .replace("__HEX__", json.dumps(meta["color"]["HEX"], ensure_ascii=False))
@@ -1377,6 +1593,7 @@ def build_html(payload: dict) -> str:
             .replace("__BOLD__", json.dumps(meta["color"]["BOLD"], ensure_ascii=False))
             .replace("__VERSION__", json.dumps(DASHBOARD_VERSION, ensure_ascii=False))
             .replace("__CHANGELOG__", changelog_json)
+            .replace("__INLINE_RECORD__", record_json)
             .replace("__INLINE_DATA__", inline))
 
 
@@ -1385,15 +1602,17 @@ def main() -> None:
     payload = build_payload(args)
     out_dir: Path = args.output_dir.resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
+    record = load_or_create_record(out_dir)
     html_name = f"{args.stem}.html"
     # 旧版多文件输出（JSON + 单文件版）已废弃，存在时一并清理
     for legacy_name in (f"{args.stem}.json", f"{args.stem}_standalone.html"):
         legacy = out_dir / legacy_name
         if legacy.exists():
             legacy.unlink()
-    (out_dir / html_name).write_text(build_html(payload), encoding="utf-8")
+    (out_dir / html_name).write_text(build_html(payload, record), encoding="utf-8")
     print(f"输出目录：{out_dir}")
     print(f"  HTML：{out_dir / html_name}（单文件，数据内联，双击即可打开）")
+    print(f"  操作记录：{out_dir / RECORD_FILE_NAME}（已内嵌 {len(record.get('history') or [])} 条历史）")
     print(f"  区间 {payload['meta']['data_start']} ~ {payload['meta']['data_end']}，"
           f"交易日 {len(payload['meta']['dates'])}，"
           f"股票 {payload['meta']['stock_count']} 只，跟踪周期 {payload['meta']['cycle_count']} 个，"
