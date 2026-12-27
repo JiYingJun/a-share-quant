@@ -44,7 +44,7 @@ CHANGELOG = [
         "title": "独立跟踪池看板",
         "desc": "说明：生成可离线查看的 A 股跟踪池看板，展示每只股票每个跟踪周期的每日形态、涨跌幅与累计涨跌幅。",
         "steps": [
-            "打开 dashboard/tracking_dashboard.html，或直接双击单文件版 dashboard/tracking_dashboard_standalone.html。",
+            "直接双击打开 dashboard/tracking_dashboard.html。",
             "表头为日期列，左侧冻结股票名称/代码，右侧冻结自首个涨停起累计涨跌幅。",
             "跟踪池规则：纳入出现 2 连板或 3 天 2 板的股票，自首个涨停开始跟踪，最后信号后保留 5 个交易日。",
         ],
@@ -96,7 +96,7 @@ CHANGELOG = [
         "version": "v2026.12.27.6",
         "type": "功能优化",
         "title": "外部日线合并补齐",
-        "desc": "规则：更新/合并流程自动查缺补漏并补齐派生列，同步刷新主日线、按日缓存、跟踪池、看板 JSON 与单文件版。",
+        "desc": "规则：更新/合并流程自动查缺补漏并补齐派生列，同步刷新主日线、按日缓存、跟踪池与看板。",
         "steps": [
             "无需手动操作，运行更新流程时自动执行。",
         ],
@@ -105,9 +105,9 @@ CHANGELOG = [
         "version": "v2026.12.27.7",
         "type": "功能优化",
         "title": "单文件离线打开",
-        "desc": "说明：单文件版内联全部看板数据，不再受 file:// 下 fetch 失败限制；原 HTML+JSON 保留作开发版。",
+        "desc": "说明：看板为单个 HTML 文件并内联全部数据，不受 file:// 下 fetch 失败限制，无需本地服务。",
         "steps": [
-            "双击 dashboard/tracking_dashboard_standalone.html 即可离线打开。",
+            "直接双击 dashboard/tracking_dashboard.html 即可离线打开。",
         ],
     },
     {
@@ -164,12 +164,11 @@ CHANGELOG = [
     {
         "version": "v2026.12.27.13",
         "type": "新增功能",
-        "title": "自动更新服务、16:00 规则与进度提示",
-        "desc": "规则：每天 16:00 后自动检查并下载当日最新数据；未到 16:00 只显示前一交易日数据；遗漏交易日自动补下载。",
+        "title": "每日 16:00 更新规则与进度提示",
+        "desc": "规则：每天 16:00 后当日数据才视为可用，未到 16:00 只显示前一交易日数据；遗漏交易日自动补下载。",
         "steps": [
-            "终端运行 python3 src/open_dashboard.py 启动本地服务并自动打开看板。",
-            "下载、合并、涨停原因、重算跟踪池与生成看板时，页面弹窗和命令行显示百分比进度。",
-            "点击工具栏「检查更新」可手动触发更新。",
+            "终端运行 python3 src/update_daily.py 检查并更新最新日线、涨停原因、跟踪池与看板（自 v2026.12.27.17 起不再需要后台服务）。",
+            "下载、合并、涨停原因、重算跟踪池与生成看板时，命令行显示百分比进度。",
         ],
     },
     {
@@ -204,12 +203,23 @@ CHANGELOG = [
             "点击弹窗外空白处或按 Esc 关闭小窗。",
         ],
     },
+    {
+        "version": "v2026.12.27.17",
+        "type": "功能优化",
+        "title": "单文件看板与移除后台服务",
+        "desc": "规则：看板只生成唯一的单文件 dashboard/tracking_dashboard.html，数据已内联，双击即可打开；不再生成 JSON，也不再需要后台服务（取代 v2026.12.27.13 的本地服务方式）。",
+        "steps": [
+            "直接双击 dashboard/tracking_dashboard.html 打开看板，无需 HTTP 服务或 JSON 文件。",
+            "页面仍按本机时间执行每日 16:00 截止规则：未到 16:00 只显示前一交易日数据。",
+            "需要更新数据时手动运行 python3 src/update_daily.py，完成后重新打开看板即可。",
+        ],
+    },
 ]
 DASHBOARD_VERSION = CHANGELOG[-1]["version"]
 
 
 def parse_args() -> argparse.Namespace:
-    p = argparse.ArgumentParser(description="生成独立跟踪池看板（HTML + 同目录 JSON）")
+    p = argparse.ArgumentParser(description="生成独立跟踪池看板（单文件 HTML，数据内联，双击即可打开）")
     p.add_argument("--input", type=Path, default=None, help="主日线 parquet")
     p.add_argument("--tracking-root", type=Path, default=DEFAULT_TRACKING_ROOT)
     p.add_argument("--reasons-dir", type=Path, default=DEFAULT_REASONS_DIR,
@@ -553,20 +563,6 @@ tbody tr.dragging td{opacity:.35}
 #khover{position:fixed;display:none;pointer-events:none;background:rgba(255,255,255,.97);
         border:1px solid #c4d1de;border-radius:5px;padding:7px 9px;font-size:11px;
         line-height:1.55;box-shadow:0 4px 14px rgba(20,40,60,.18);z-index:90}
-#upd-mask{position:fixed;inset:0;z-index:95;display:none;background:rgba(15,30,45,.45);
-          align-items:center;justify-content:center;padding:16px}
-#upd-mask.open{display:flex}
-.upd-box{background:#fff;border-radius:8px;padding:18px 20px 14px;width:min(500px,92vw);
-         box-shadow:0 12px 40px rgba(10,25,40,.35)}
-.upd-title{font-size:15px;font-weight:700;color:#1b2b3b;margin-bottom:8px}
-.upd-stage{font-size:13px;color:#22303e;font-weight:600}
-.upd-bar{height:12px;background:#e8eef5;border-radius:6px;overflow:hidden;margin:10px 0 8px}
-.upd-fill{height:100%;width:0;background:linear-gradient(90deg,#4d86bd,#6da9dd);transition:width .25s}
-.upd-msg{font-size:12px;color:#66788a;min-height:18px;word-break:break-all;line-height:1.5}
-.upd-actions{margin-top:10px;text-align:right}
-.upd-actions button{border:1px solid #c6d2de;background:#fff;border-radius:4px;padding:4px 12px;
-                   cursor:pointer;color:#22303e;font-size:12px}
-.upd-actions button:hover{background:#eef3f8}
 </style>
 </head>
 <body>
@@ -574,9 +570,8 @@ tbody tr.dragging td{opacity:.35}
   <h1>龙图腾</h1>
   <button id="changelog-btn" class="changelog-btn" title="查看更新日志">更新日志 <span class="cl-ver" id="cl-ver"></span></button>
   <div class="meta" id="meta"></div>
-  <div class="meta" id="server-meta"></div>
+  <div class="meta" id="cutoff-meta"></div>
   <div class="toolbar">
-    <button id="check-update" style="display:none" title="立即检查并更新数据">检查更新</button>
     <div class="date-range">起始日期
       <input type="date" id="start-date">
       <button data-range="30" title="从最新交易日往前共30个交易日">近30日</button>
@@ -616,19 +611,8 @@ tbody tr.dragging td{opacity:.35}
     <div class="clbody" id="clbody"></div>
   </div>
 </div>
-<div id="upd-mask">
-  <div class="upd-box">
-    <div class="upd-title">数据更新</div>
-    <div class="upd-stage" id="upd-stage">正在检查更新…</div>
-    <div class="upd-bar"><div class="upd-fill" id="upd-fill"></div></div>
-    <div class="upd-msg" id="upd-msg"></div>
-    <div class="upd-actions"><button id="upd-close" style="display:none">关闭</button></div>
-  </div>
-</div>
 <script>
 let DATA=null, REASON={};
-const SERVER_MODE=(location.protocol==='http:'||location.protocol==='https:');
-let CUTOFF_DATE=null, SERVER_STATUS=null, POLL_TIMER=null, LOADED_VERSION=null;
 const INLINE_DATA=__INLINE_DATA__;
 const DASHBOARD_VERSION=__VERSION__;
 const CHANGELOG=__CHANGELOG__;
@@ -663,7 +647,7 @@ function clientCutoffDate(){
   DATA.meta.dates.forEach(d=>{if(d<ymd||(d===ymd&&after16)) c=d;});
   return c;
 }
-function effectiveCutoff(){return CUTOFF_DATE||clientCutoffDate();}
+function effectiveCutoff(){return clientCutoffDate();}
 function activeDates(){
   const start=document.getElementById('start-date').value;
   const cut=effectiveCutoff();
@@ -1205,90 +1189,11 @@ function renderChangelog(){
 }
 function openChangelog(){renderChangelog();document.getElementById('clmodal').classList.add('open');}
 function closeChangelog(){document.getElementById('clmodal').classList.remove('open');}
-function setServerMeta(t){
-  const el=document.getElementById('server-meta');
-  if(el) el.textContent=t||'';
-}
-function showUpdOverlay(st){
-  const mask=document.getElementById('upd-mask');
-  if(!mask) return;
-  if(st&&st.updating){
-    mask.classList.add('open');
-    const pct=Math.max(0,Math.min(100,Number(st.percent)||0));
-    document.getElementById('upd-fill').style.width=pct+'%';
-    document.getElementById('upd-stage').textContent='['+pct.toFixed(0)+'%] '+(st.stage||'更新中');
-    document.getElementById('upd-msg').textContent=st.message||'';
-    document.getElementById('upd-close').style.display='none';
-  }else if(st&&st.error){
-    mask.classList.add('open');
-    document.getElementById('upd-fill').style.width='100%';
-    document.getElementById('upd-stage').textContent='更新失败';
-    document.getElementById('upd-msg').textContent=st.error;
-    document.getElementById('upd-close').style.display='inline-block';
-  }else{
-    mask.classList.remove('open');
-  }
-}
-function updateServerMetaFromStatus(st){
-  if(!SERVER_MODE){
-    const cut=effectiveCutoff();
-    setServerMeta('离线模式：按当前时间显示截至 '+(cut||'-')+' 的数据');
-    return;
-  }
-  if(!st) return;
-  const cut=st.cutoff_date||effectiveCutoff()||'-';
-  if(st.updating){
-    setServerMeta('更新中 '+Math.round(Number(st.percent)||0)+'% · '+(st.stage||''));
-  }else if(st.error){
-    setServerMeta('更新异常：'+String(st.error).slice(0,80));
-  }else{
-    setServerMeta('可见截至 '+cut+' · 本地数据至 '+(st.data_end||'-')+
-      ' · 每日16:00自动更新'+(st.last_updated?' · 上次更新 '+st.last_updated.slice(5,16):''));
-  }
-}
-function schedulePoll(ms){
-  if(POLL_TIMER) clearTimeout(POLL_TIMER);
-  POLL_TIMER=setTimeout(pollServer,ms);
-}
-function triggerServerUpdate(){
-  if(!SERVER_MODE) return;
-  fetch('/api/update',{method:'POST'}).then(()=>schedulePoll(300)).catch(()=>{});
-}
-function reloadDataFromServer(){
-  fetch('./__JSON__?t='+Date.now())
-   .then(r=>{if(!r.ok) throw new Error('HTTP '+r.status);return r.json();})
-   .then(d=>{
-     const oldStart=document.getElementById('start-date').value;
-     initData(d);
-     const sd=document.getElementById('start-date');
-     if(oldStart && d.meta.dates.includes(oldStart) && (!sd.max || oldStart<=sd.max)){
-       sd.value=oldStart; render();
-     }
-   }).catch(()=>{location.reload();});
-}
-function pollServer(){
-  if(!SERVER_MODE) return;
-  fetch('/api/status',{cache:'no-store'})
-   .then(r=>{if(!r.ok) throw new Error('HTTP '+r.status);return r.json();})
-   .then(st=>{
-     SERVER_STATUS=st;
-     if(LOADED_VERSION===null && st.data_version) LOADED_VERSION=st.data_version;
-     const newCut=st.cutoff_date||null;
-     if(newCut && newCut!==CUTOFF_DATE){
-       CUTOFF_DATE=newCut;
-       if(DATA){constrainStartDate(); render();}
-     }
-     updateServerMetaFromStatus(st);
-     showUpdOverlay(st);
-     if(!st.updating && LOADED_VERSION && st.data_version && st.data_version!==LOADED_VERSION){
-       LOADED_VERSION=st.data_version;
-       reloadDataFromServer();
-     }
-     if(!st.updating && !st.error && st.cutoff_date && st.data_end && st.cutoff_date>st.data_end){
-       triggerServerUpdate();
-     }
-     schedulePoll(st.updating?800:15000);
-   }).catch(()=>{schedulePoll(30000);});
+function updateCutoffMeta(){
+  const el=document.getElementById('cutoff-meta');
+  if(!el) return;
+  const cut=effectiveCutoff();
+  el.textContent=cut?('按本机时间与每日 16:00 规则，当前显示截至 '+cut+' 的数据'):'';
 }
 
 function initData(d){
@@ -1304,21 +1209,13 @@ function initData(d){
   document.getElementById('meta').textContent=
     '区间 '+d.meta.data_start+' ~ '+d.meta.data_end+' · '+d.meta.stock_count+' 只股票 · '+
     d.meta.cycle_count+' 个跟踪周期 · 涨停归因 '+d.meta.reason_hits+' 处 · 生成于 '+d.meta.generated_at;
+  updateCutoffMeta();
   render();
 }
 
 loadOrder();
 loadTagState();
-if(INLINE_DATA){
-  initData(INLINE_DATA);
-}else{
-  fetch('./__JSON__').then(r=>{if(!r.ok)throw new Error('HTTP '+r.status);return r.json();})
-   .then(initData).catch(err=>{
-     document.getElementById('msg').innerHTML='加载 __JSON__ 失败：'+esc(err.message)+
-       '<br>本页面需与 JSON 同目录并通过本地 HTTP 服务打开，例如：<code>python3 -m http.server 8080</code>'+
-       '<br>或直接双击打开单文件版 __STANDALONE__';
-   });
-}
+initData(INLINE_DATA);
 
 function setStartDate(v){document.getElementById('start-date').value=v;hideTip();render();}
 document.getElementById('start-date').addEventListener('change',e=>setStartDate(e.target.value));
@@ -1421,45 +1318,29 @@ renderChangelog();
 document.getElementById('changelog-btn').addEventListener('click',openChangelog);
 document.getElementById('clclose').addEventListener('click',closeChangelog);
 document.getElementById('clmodal').addEventListener('mousedown',e=>{if(e.target.id==='clmodal')closeChangelog();});
-if(SERVER_MODE){
-  const btn=document.getElementById('check-update');
-  if(btn){btn.style.display='inline-block'; btn.addEventListener('click',triggerServerUpdate);}
-  const closeBtn=document.getElementById('upd-close');
-  if(closeBtn) closeBtn.addEventListener('click',()=>document.getElementById('upd-mask').classList.remove('open'));
-  pollServer();
-}else{
-  updateServerMetaFromStatus(null);
-}
 </script>
 </body>
 </html>
 """
 
 
-def build_html(payload: dict, json_name: str, inline_data: str = "null",
-               standalone_name: str = "") -> str:
+def build_html(payload: dict) -> str:
     meta = payload["meta"]
     title = f"{meta['data_start']}_{meta['data_end']}"
+    inline = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+    inline = (inline.replace("</", "<\\/")
+                    .replace("\u2028", "\\u2028")
+                    .replace("\u2029", "\\u2029"))
     changelog_json = (json.dumps(CHANGELOG, ensure_ascii=False, separators=(",", ":"))
                       .replace("</", "<\\/"))
     return (HTML_TEMPLATE
             .replace("__TITLE__", html.escape(title))
-            .replace("__JSON__", html.escape(json_name))
-            .replace("__STANDALONE__", html.escape(standalone_name))
             .replace("__HEX__", json.dumps(meta["color"]["HEX"], ensure_ascii=False))
             .replace("__FG__", json.dumps(meta["color"]["FG"], ensure_ascii=False))
             .replace("__BOLD__", json.dumps(meta["color"]["BOLD"], ensure_ascii=False))
             .replace("__VERSION__", json.dumps(DASHBOARD_VERSION, ensure_ascii=False))
             .replace("__CHANGELOG__", changelog_json)
-            .replace("__INLINE_DATA__", inline_data))
-
-
-def build_standalone_html(payload: dict, json_name: str, standalone_name: str) -> str:
-    inline = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
-    inline = (inline.replace("</", "<\\/")
-                    .replace("\u2028", "\\u2028")
-                    .replace("\u2029", "\\u2029"))
-    return build_html(payload, json_name, inline_data=inline, standalone_name=standalone_name)
+            .replace("__INLINE_DATA__", inline))
 
 
 def main() -> None:
@@ -1467,19 +1348,15 @@ def main() -> None:
     payload = build_payload(args)
     out_dir: Path = args.output_dir.resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
-    json_name = f"{args.stem}.json"
     html_name = f"{args.stem}.html"
-    standalone_name = f"{args.stem}_standalone.html"
-    (out_dir / json_name).write_text(
-        json.dumps(payload, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
-    (out_dir / html_name).write_text(
-        build_html(payload, json_name, standalone_name=standalone_name), encoding="utf-8")
-    (out_dir / standalone_name).write_text(
-        build_standalone_html(payload, json_name, standalone_name), encoding="utf-8")
+    # 旧版多文件输出（JSON + 单文件版）已废弃，存在时一并清理
+    for legacy_name in (f"{args.stem}.json", f"{args.stem}_standalone.html"):
+        legacy = out_dir / legacy_name
+        if legacy.exists():
+            legacy.unlink()
+    (out_dir / html_name).write_text(build_html(payload), encoding="utf-8")
     print(f"输出目录：{out_dir}")
-    print(f"  HTML：{out_dir / html_name}")
-    print(f"  JSON：{out_dir / json_name}")
-    print(f"  单文件版：{out_dir / standalone_name}（双击即可打开）")
+    print(f"  HTML：{out_dir / html_name}（单文件，数据内联，双击即可打开）")
     print(f"  区间 {payload['meta']['data_start']} ~ {payload['meta']['data_end']}，"
           f"交易日 {len(payload['meta']['dates'])}，"
           f"股票 {payload['meta']['stock_count']} 只，跟踪周期 {payload['meta']['cycle_count']} 个，"

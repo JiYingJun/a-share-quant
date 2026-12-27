@@ -18,7 +18,7 @@
   - 涨停原因按日下载到 data/limit_reasons 并重建汇总 CSV；
   - 重算跟踪池（track_pool.py --clean）与看板（build_dashboard.py）。
 
-进度通过 reporter 回调上报，可由命令行或本地服务页面显示。
+进度通过 reporter 回调上报，由命令行显示。
 """
 from __future__ import annotations
 
@@ -55,8 +55,7 @@ REASONS_DIR = PROJECT_ROOT / "data" / "limit_reasons"
 CALENDAR_CACHE = PROJECT_ROOT / "data" / "trade_calendar.json"
 BACKUP_MASTER = PROJECT_ROOT / "data" / "backup" / "master_pre_update.parquet"
 DASHBOARD_DIR = PROJECT_ROOT / "dashboard"
-DASH_JSON = DASHBOARD_DIR / "tracking_dashboard.json"
-DASH_HTML = DASHBOARD_DIR / "tracking_dashboard_standalone.html"
+DASH_HTML = DASHBOARD_DIR / "tracking_dashboard.html"
 CUTOFF_HOUR = 16
 MIN_ROWS_PER_DAY = 1000
 ST_CHANGE_DATE = pd.Timestamp("2026-07-06")
@@ -557,7 +556,7 @@ def check_and_update(now: datetime | None = None, force_rebuild: bool = False,
                  f"本地最新 {sched['master_max'] or '-'}，待补 {len(missing)} 个交易日")
 
         if not missing and not force_rebuild:
-            if not DASH_JSON.exists() or not DASH_HTML.exists():
+            if not DASH_HTML.exists():
                 force_rebuild = True
                 reporter(5, "检查日期", "看板文件缺失，触发重建")
             else:
@@ -614,7 +613,7 @@ def check_and_update(now: datetime | None = None, force_rebuild: bool = False,
             _run_script("track_pool.py", ["--clean"], reporter, 76, 88,
                         "重算跟踪池", "重算跟踪池（约 1-2 分钟）")
             _run_script("build_dashboard.py", [], reporter, 88, 99,
-                        "生成看板", "生成龙图腾看板（HTML/JSON/单文件）")
+                        "生成看板", "生成龙图腾看板（单文件 HTML）")
 
         result["master_max_after"] = master_max_date()
         reporter(100, "完成",
