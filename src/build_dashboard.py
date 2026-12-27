@@ -33,6 +33,142 @@ DEFAULT_TRACKING_ROOT = PROJECT_ROOT / "tracking_pool"
 DEFAULT_REASONS_DIR = PROJECT_ROOT / "data" / "limit_reasons"
 DEFAULT_START_DATE = "2026-12-01"
 
+# 更新日志：按新增顺序追加（最新一条在末尾），版本号采用日期版本 vYYYY.MM.DD.N，
+# 同一天内每新增一个功能点 N 递增；新的一天从 .1 重新开始。
+CHANGELOG = [
+    {
+        "version": "v2026.12.27.1",
+        "title": "龙图腾看板与新版跟踪池",
+        "ops": [
+            "打开 dashboard/tracking_dashboard.html（或双击单文件版）查看独立形态看板。",
+            "左侧为股票名称/代码，中间可左右滚动日期列，查看每日形态描述与涨跌幅。",
+            "右侧显示自首个涨停前收起至出池日的累计涨跌幅。",
+            "跟踪池自动筛选出现过 2 连板或 3 天 2 板的股票，从首个涨停开始跟踪，最后信号后保留 5 个交易日。",
+        ],
+    },
+    {
+        "version": "v2026.12.27.2",
+        "title": "按首个涨停日期排序",
+        "ops": [
+            "看板与跟踪汇总表自动按首次入池日期升序排列，最早入池的股票排在最前面。",
+        ],
+    },
+    {
+        "version": "v2026.12.27.3",
+        "title": "涨跌停判定修正与冻结列/滚动条",
+        "ops": [
+            "涨跌停统一按涨跌停价半分钱容差判定，无需手动操作。",
+            "左右两侧股票名称列、累计涨跌幅列保持冻结，滚动日期时固定显示。",
+            "横向查看不同日期时与滚动条同步，支持顶部/底部轨道拖动。",
+        ],
+    },
+    {
+        "version": "v2026.12.27.4",
+        "title": "涨停原因弹窗",
+        "ops": [
+            "点击形态描述中带虚线下划线的涨停或曾涨停日期单元格。",
+            "弹窗显示同花顺涨停原因、东财行业板块、连板/炸板/涨停统计与涨幅。",
+            "点击空白处或按 Esc 关闭弹窗。",
+        ],
+    },
+    {
+        "version": "v2026.12.27.5",
+        "title": "多期分行、描述排版与日期区间",
+        "ops": [
+            "同一股票多个跟踪周期各自占两行，分块独立显示。",
+            "形态描述水平居中并自动换行；断板后再次涨停按本周期累计显示「X天Y板」。",
+            "工具栏「起始日期」输入框可指定起始日；「近30日」「本月」「全部」按钮快速切换。",
+            "默认显示最新交易日往前共 30 个交易日。",
+        ],
+    },
+    {
+        "version": "v2026.12.27.6",
+        "title": "外部日线合并补齐",
+        "ops": [
+            "无需手动操作，更新/合并流程会自动查缺补漏并补齐派生列。",
+            "主日线与按日缓存同步刷新，并重算跟踪池、看板 JSON 与单文件版。",
+        ],
+    },
+    {
+        "version": "v2026.12.27.7",
+        "title": "单文件双击打开",
+        "ops": [
+            "直接双击 dashboard/tracking_dashboard_standalone.html 即可离线打开。",
+            "数据已内联，不再受 file:// 下 fetch 失败限制；原 HTML+JSON 保留作开发版。",
+        ],
+    },
+    {
+        "version": "v2026.12.27.8",
+        "title": "多期独立排序与起始日过滤",
+        "ops": [
+            "有多期的个股按每一期自己的起始日独立参与排序，不再捆绑在一起。",
+            "修改起始日期后，在该日期前已出池的周期自动隐藏；仍跨期跟踪或之后新入池的周期正常显示。",
+        ],
+    },
+    {
+        "version": "v2026.12.27.9",
+        "title": "停牌数据修正",
+        "ops": [
+            "停牌日形态统一显示「停牌」，不再出现「均量平」「天量一字」。",
+            "停牌日不计入最后信号后的 5 个交易日保留计数，出池时间自动顺延。",
+            "停牌日 OHLC 统一规整为停牌前最后有效收盘价。",
+        ],
+    },
+    {
+        "version": "v2026.12.27.10",
+        "title": "K线弹框",
+        "ops": [
+            "点击任意一期的股票名称单元格，弹出该跟踪期 K 线图。",
+            "区间覆盖跟踪起始日前一交易日到出池日，含蜡烛图、成交量、MA5/10/20 与入池/出池标记。",
+            "鼠标悬浮显示日期、开高低收、涨跌幅、成交量、均线与当日形态；可用关闭按钮、点击遮罩或 Esc 关闭。",
+        ],
+    },
+    {
+        "version": "v2026.12.27.11",
+        "title": "K线七色配色",
+        "ops": [
+            "K 线蜡烛按对应日期在表格中的七色护眼配色着色（表格底色填充 + 深色描边）。",
+            "成交量柱保持红涨绿跌；弹框图例同步显示七色色块。",
+        ],
+    },
+    {
+        "version": "v2026.12.27.12",
+        "title": "拖动排序与本地保存",
+        "ops": [
+            "按住任意股票名称单元格上下拖动，橙色落点线指示插入位置后松手。",
+            "调整后的全局顺序自动保存到浏览器本地存储，下次打开保持修改后的顺序。",
+            "点击工具栏「重置排序」可清除自定义顺序，恢复按起始日期默认排序。",
+        ],
+    },
+    {
+        "version": "v2026.12.27.13",
+        "title": "自动更新服务、16:00 规则与进度提示",
+        "ops": [
+            "终端运行 python3 src/open_dashboard.py 启动本地服务并自动打开看板。",
+            "每天 16:00 后自动检查并下载当日最新数据；未到 16:00 只显示前一交易日数据，遗漏交易日自动补下载。",
+            "下载、合并、涨停原因、重算跟踪池与生成看板时，页面弹窗和命令行都会显示百分比进度；工具栏「检查更新」可手动触发。",
+        ],
+    },
+    {
+        "version": "v2026.12.27.14",
+        "title": "滚动条置底与移除颜色图例",
+        "ops": [
+            "日期横向滚动轨道固定在页面底部，直接左右拖动即可查看不同日期。",
+            "原滑轨下方的颜色提示图例已移除，可视区域相应增大。",
+        ],
+    },
+    {
+        "version": "v2026.12.27.15",
+        "title": "更新日志按钮",
+        "ops": [
+            "点击标题「龙图腾」右侧的「更新日志」按钮，查看各功能点的版本与操作方法。",
+            "日志按新增顺序倒序显示（最新功能在最上方）。",
+            "后续每新增一个功能，在 CHANGELOG 末尾追加一条，版本号按 vYYYY.MM.DD.N 顺序递增并同步更新按钮上的当前版本号。",
+        ],
+    },
+]
+DASHBOARD_VERSION = CHANGELOG[-1]["version"]
+
 
 def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description="生成独立跟踪池看板（HTML + 同目录 JSON）")
@@ -294,6 +430,31 @@ tbody tr.dragging td{opacity:.35}
 #kdrag{position:fixed;display:none;z-index:85;pointer-events:none;background:#fff;
        border:1px solid #8fb0cf;border-radius:4px;padding:4px 9px;font-size:12px;
        box-shadow:0 4px 14px rgba(20,40,60,.25);color:#1b2b3b;white-space:nowrap}
+.changelog-btn{margin-left:2px;border:1px solid #c6d2de;background:#fff;border-radius:4px;
+               padding:3px 9px;cursor:pointer;color:#22303e;font-size:12px;
+               display:inline-flex;align-items:center;gap:6px}
+.changelog-btn:hover{background:#eef3f8}
+.changelog-btn .cl-ver{color:#7b8b9c;font-size:11px;font-variant-numeric:tabular-nums}
+#clmodal{position:fixed;inset:0;z-index:92;display:none;background:rgba(20,35,50,.45);
+         align-items:center;justify-content:center;padding:16px}
+#clmodal.open{display:flex}
+.clbox{background:#fff;border-radius:8px;box-shadow:0 12px 40px rgba(10,25,40,.35);
+       width:min(780px,94vw);max-height:88vh;display:flex;flex-direction:column;overflow:hidden}
+.clhead{display:flex;align-items:center;gap:10px;padding:10px 14px;border-bottom:1px solid #dde4ec}
+.clhead h2{font-size:15px;margin:0;color:#1b2b3b}
+.clhead .cl-cur{color:#66788a;font-size:12px}
+.clclose{margin-left:auto;border:1px solid #c6d2de;background:#fff;border-radius:4px;
+         width:28px;height:26px;cursor:pointer;color:#22303e;font-size:14px;line-height:1}
+.clclose:hover{background:#eef3f8}
+.clbody{overflow:auto;padding:8px 16px 14px}
+.cl-item{border-bottom:1px dashed #e3e9ef;padding:10px 0}
+.cl-item:last-child{border-bottom:none}
+.cl-item-head{display:flex;align-items:center;gap:8px;margin-bottom:5px;flex-wrap:wrap}
+.cl-version{background:#eaf1f8;color:#2b5a88;border-radius:4px;padding:1px 7px;font-size:11px;
+            font-weight:700;font-variant-numeric:tabular-nums}
+.cl-title{font-size:13px;font-weight:700;color:#1b2b3b}
+.cl-ops{margin:0;padding-left:20px;color:#3d4d5d;font-size:12px;line-height:1.75}
+.cl-ops li{margin:2px 0}
 .kmodal{position:fixed;inset:0;z-index:80;display:none;background:rgba(20,35,50,.45);
         align-items:center;justify-content:center;padding:16px}
 .kmodal.open{display:flex}
@@ -331,6 +492,7 @@ tbody tr.dragging td{opacity:.35}
 <body>
 <header>
   <h1>龙图腾</h1>
+  <button id="changelog-btn" class="changelog-btn" title="查看更新日志">更新日志 <span class="cl-ver" id="cl-ver"></span></button>
   <div class="meta" id="meta"></div>
   <div class="meta" id="server-meta"></div>
   <div class="toolbar">
@@ -366,6 +528,12 @@ tbody tr.dragging td{opacity:.35}
     <div class="kbody"><canvas id="kcanvas"></canvas><div id="khover"></div></div>
   </div>
 </div>
+<div id="clmodal" role="dialog" aria-modal="true">
+  <div class="clbox">
+    <div class="clhead"><h2>龙图腾 · 更新日志</h2><span class="cl-cur" id="clcur"></span><button class="clclose" id="clclose" title="关闭 (Esc)">✕</button></div>
+    <div class="clbody" id="clbody"></div>
+  </div>
+</div>
 <div id="upd-mask">
   <div class="upd-box">
     <div class="upd-title">数据更新</div>
@@ -380,6 +548,8 @@ let DATA=null, REASON={};
 const SERVER_MODE=(location.protocol==='http:'||location.protocol==='https:');
 let CUTOFF_DATE=null, SERVER_STATUS=null, POLL_TIMER=null, LOADED_VERSION=null;
 const INLINE_DATA=__INLINE_DATA__;
+const DASHBOARD_VERSION=__VERSION__;
+const CHANGELOG=__CHANGELOG__;
 const WD=['日','一','二','三','四','五','六'];
 const HEX=__HEX__, FG=__FG__, BOLD=new Set(__BOLD__);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -839,6 +1009,20 @@ function onDocMouseUp(e){
   }
 }
 
+function renderChangelog(){
+  const verEl=document.getElementById('cl-ver');
+  if(verEl) verEl.textContent=DASHBOARD_VERSION;
+  const cur=document.getElementById('clcur');
+  if(cur) cur.textContent='当前版本 '+DASHBOARD_VERSION+' · 最新功能在最上方';
+  const body=document.getElementById('clbody');
+  if(!body) return;
+  body.innerHTML=CHANGELOG.slice().reverse().map(e=>
+    '<div class="cl-item"><div class="cl-item-head"><span class="cl-version">'+esc(e.version||'')+
+    '</span><span class="cl-title">'+esc(e.title||'')+'</span></div><ol class="cl-ops">'+
+    (e.ops||[]).map(op=>'<li>'+esc(op)+'</li>').join('')+'</ol></div>').join('');
+}
+function openChangelog(){renderChangelog();document.getElementById('clmodal').classList.add('open');}
+function closeChangelog(){document.getElementById('clmodal').classList.remove('open');}
 function setServerMeta(t){
   const el=document.getElementById('server-meta');
   if(el) el.textContent=t||'';
@@ -1000,10 +1184,14 @@ document.getElementById('kcanvas').addEventListener('mouseleave',()=>{
   if(KSTATE){KSTATE.hover=-1;} hideKTip(); drawKline();
 });
 document.addEventListener('click',e=>{if(!e.target.closest('td.desc.has-reason'))hideTip();});
-document.addEventListener('keydown',e=>{if(e.key==='Escape'){hideTip();if(KSTATE)closeKline();}});
+document.addEventListener('keydown',e=>{if(e.key==='Escape'){hideTip();if(KSTATE)closeKline();closeChangelog();}});
 document.getElementById('wrap').addEventListener('scroll',hideTip);
 window.addEventListener('resize',()=>{hideTip();if(KSTATE)drawKline();});
 setZoom(100);
+renderChangelog();
+document.getElementById('changelog-btn').addEventListener('click',openChangelog);
+document.getElementById('clclose').addEventListener('click',closeChangelog);
+document.getElementById('clmodal').addEventListener('mousedown',e=>{if(e.target.id==='clmodal')closeChangelog();});
 if(SERVER_MODE){
   const btn=document.getElementById('check-update');
   if(btn){btn.style.display='inline-block'; btn.addEventListener('click',triggerServerUpdate);}
@@ -1023,6 +1211,8 @@ def build_html(payload: dict, json_name: str, inline_data: str = "null",
                standalone_name: str = "") -> str:
     meta = payload["meta"]
     title = f"{meta['data_start']}_{meta['data_end']}"
+    changelog_json = (json.dumps(CHANGELOG, ensure_ascii=False, separators=(",", ":"))
+                      .replace("</", "<\\/"))
     return (HTML_TEMPLATE
             .replace("__TITLE__", html.escape(title))
             .replace("__JSON__", html.escape(json_name))
@@ -1030,6 +1220,8 @@ def build_html(payload: dict, json_name: str, inline_data: str = "null",
             .replace("__HEX__", json.dumps(meta["color"]["HEX"], ensure_ascii=False))
             .replace("__FG__", json.dumps(meta["color"]["FG"], ensure_ascii=False))
             .replace("__BOLD__", json.dumps(meta["color"]["BOLD"], ensure_ascii=False))
+            .replace("__VERSION__", json.dumps(DASHBOARD_VERSION, ensure_ascii=False))
+            .replace("__CHANGELOG__", changelog_json)
             .replace("__INLINE_DATA__", inline_data))
 
 
