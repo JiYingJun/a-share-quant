@@ -114,7 +114,8 @@ def build_payload(args: argparse.Namespace) -> dict:
     if not records:
         raise RuntimeError("没有可展示的跟踪明细，请检查 tracking_pool/by_code")
 
-    codes = sorted(records)
+    # 个股按首个涨停板所在日期（最早跟踪周期的 entry_date）升序，同日按代码
+    codes = sorted(records, key=lambda c: (min(x["entry_date"] for x in records[c]["cycles"]), c))
     names = {} if args.no_name else fetch_names(codes)
     for code in codes:
         records[code]["name"] = names.get(code, code)
