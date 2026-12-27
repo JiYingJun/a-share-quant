@@ -85,7 +85,8 @@ def build(args: argparse.Namespace) -> pd.DataFrame:
                 open=r["open"], close=r["close"], high=r["high"], low=r["low"],
                 prev_close=r["preClose"], limit_up=r["limit_up_price"],
                 limit_down=r["limit_down_price"], volume_ratio=r["volume_ratio"],
-                streak=int(r["board_streak"] or 1), board=board).text
+                streak=int(r["board_streak"] or 1), board=board,
+                tradestatus=r["tradestatus"]).text
             cc = color_of(
                 open=r["open"], high=r["high"], low=r["low"], close=r["close"],
                 prev_close=r["preClose"], limit_up=r["limit_up_price"],

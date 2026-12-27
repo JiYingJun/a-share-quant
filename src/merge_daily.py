@@ -63,6 +63,28 @@ def normalize(df: pd.DataFrame) -> pd.DataFrame:
     return df
 
 
+def fix_suspended(df: pd.DataFrame) -> pd.DataFrame:
+    """停牌日规整：OHLC/前收取停牌前最后有效收盘价，派生形态统一标记为「停牌」。"""
+    out = df.sort_values(["code", "date"]).reset_index(drop=True).copy()
+    tr = out["tradestatus"].astype(str).str.strip().isin(["1", "1.0"])
+    sus = ~tr
+    if not sus.any():
+        return df
+    prev_valid = out["close"].where(tr).groupby(out["code"], sort=False).ffill()
+    fallback = out["preclose"] if "preclose" in out.columns else out["close"]
+    for c in ("open", "high", "low", "close"):
+        out.loc[sus, c] = prev_valid[sus].fillna(fallback[sus]).fillna(out.loc[sus, c])
+    if "preclose" in out.columns:
+        out.loc[sus, "preclose"] = out.loc[sus, "close"]
+    for c in ("high_pct", "low_pct"):
+        if c in out.columns:
+            out.loc[sus, c] = 0.0
+    for c in ("vol_tag", "candle", "形态"):
+        if c in out.columns:
+            out.loc[sus, c] = "停牌"
+    return out.sort_values(["date", "code"]).reset_index(drop=True)
+
+
 def compute_derived(df: pd.DataFrame) -> pd.DataFrame:
     """按外部文件同口径计算全部派生列（价格容差与本项目涨跌停判定一致）。"""
     out = df.sort_values(["code", "date"]).reset_index(drop=True)
@@ -97,7 +119,7 @@ def compute_derived(df: pd.DataFrame) -> pd.DataFrame:
         ["假阳", "假阴", "阳", "阴"], default="平")
     out["candle"] = candle
     out["形态"] = out["vol_tag"].astype(str) + out["candle"].astype(str)
-    return out
+    return fix_suspended(out)
 
 
 def main() -> None:
@@ -133,6 +155,7 @@ def main() -> None:
             if c in calc.columns and (c in EXT_ONLY_COLS or c in ("limit_ratio", "high_pct", "low_pct")):
                 merged.loc[fill_idx, c] = calc.loc[fill_idx, c].to_numpy()
     merged["连板数"] = merged["连板数"].astype(int)
+    merged = fix_suspended(merged)
 
     # 备份并写主文件
     args.backup_dir.mkdir(parents=True, exist_ok=True)

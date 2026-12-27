@@ -12,6 +12,7 @@
   6. 涨跌停：收盘封板写主体，盘中触及的「曾涨停/曾跌停」换行另起一段
 
 拼接顺序：量能 + 实体形态 + 影线 [换行] 板数(或跌停) [换行] 曾涨停 [换行] 曾跌停
+停牌日（tradestatus != "1"）直接返回"停牌"，不参与价格与板数判定。
 实例："缩量长阳\\n首板"、"巨量T字\\n6板"、"地量一字\\n跌停"、平量中阴、平量小阳长上影
 """
 from __future__ import annotations
@@ -123,8 +124,12 @@ def board_text(streak: int, board: str | None) -> str:
 
 
 def describe(open, close, high, low, prev_close, limit_up, limit_down,
-             volume_ratio, streak=1, board=None, tol: float = HALF_CENT) -> DescResult:
-    """生成个股 K 线形态描述。"""
+             volume_ratio, streak=1, board=None, tol: float = HALF_CENT,
+             tradestatus="1") -> DescResult:
+    """生成个股 K 线形态描述；停牌日统一返回"停牌"。"""
+    if str(tradestatus).strip() not in ("1", "1.0"):
+        return DescResult(text="停牌", volume_tier="", shape="", board="",
+                          shadow="", touched="")
     op, cl, hi, lo, pc = (_f(open), _f(close), _f(high), _f(low), _f(prev_close))
     lu, ld, vr = _f(limit_up), _f(limit_down), _f(volume_ratio)
 

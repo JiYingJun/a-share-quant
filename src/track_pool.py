@@ -98,17 +98,20 @@ def compute_entry_mask(g: pd.DataFrame, pool_window: int, pool_threshold: int) -
 def find_episodes(lu: np.ndarray, signal: np.ndarray,
                   pool_window: int = DEFAULT_POOL_WINDOW,
                   pool_threshold: int = DEFAULT_POOL_THRESHOLD,
-                  hold_window: int = DEFAULT_HOLD_WINDOW) -> list[tuple[int, int, str, int]]:
+                  hold_window: int = DEFAULT_HOLD_WINDOW,
+                  active: np.ndarray | None = None) -> list[tuple[int, int, str, int]]:
     """按新口径切分跟踪周期，返回 [(首个涨停日T, 最后在池日E, 出池原因, 最后信号日S), ...]。
 
     入池：收盘涨停日按相邻间隔 <= pool_window-1（默认 2）链式聚簇，
           簇内涨停数 >= pool_threshold（默认 2）即入池，起点为该簇首个涨停日。
-    出池：找到跟踪期内最后一个涨跌停信号日 S，保留至 S + hold_window，
-          第 S + hold_window + 1 个交易日剔出（即首个连续 hold_window+1 天无信号的日期前一日）。
+    出池：找到跟踪期内最后一个涨跌停信号日 S，保留至 S + hold_window 个正常交易日，
+          第 S + hold_window + 1 个正常交易日剔出；停牌日（active=False）不计入该保留计数。
     """
     n = len(lu)
     if n < 2:
         return []
+    if active is None:
+        active = np.ones(n, dtype=bool)
     max_gap = max(1, pool_window - 1)
     episodes: list[tuple[int, int, str, int]] = []
     i = 0
@@ -134,13 +137,18 @@ def find_episodes(lu: np.ndarray, signal: np.ndarray,
             continue
 
         entry = cluster[0]
-        # 首个"连续 hold_window+1 个交易日无信号"的日期 e；E = e-1
+        # 首个"连续 hold_window+1 个正常交易日无信号"的日期 e；E = e-1
+        # 停牌日不计数也不重置计数，仅顺延保留时间
         e = None
+        no_sig = 0
         for k in range(entry, n):
-            start = max(entry, k - hold_window)
-            if not signal[start:k + 1].any():
-                e = k
-                break
+            if signal[k]:
+                no_sig = 0
+            elif active[k]:
+                no_sig += 1
+                if no_sig > hold_window:
+                    e = k
+                    break
         if e is None:
             exit_idx = n - 1
             reason = "未出池(数据末日)"
@@ -163,6 +171,7 @@ def _row_desc(row) -> str:
         prev_close=row["preClose"], limit_up=row["limit_up_price"],
         limit_down=row["limit_down_price"], volume_ratio=row["volume_ratio"],
         streak=int(row.get("board_streak") or 1), board=board,
+        tradestatus=row.get("tradestatus", "1"),
     ).text
 
 
@@ -201,8 +210,9 @@ def build_track_for_code(code: str, g: pd.DataFrame, args: argparse.Namespace,
             | sub["close_limit_down"].to_numpy(dtype=bool)
             | sub["ever_limit_down"].to_numpy(dtype=bool)
         )
+        active = sub["tradestatus"].astype(str).str.strip().isin(["1", "1.0"]).to_numpy(dtype=bool)
         episodes = find_episodes(lu, signal, args.pool_window,
-                                 args.pool_threshold, args.hold_window)
+                                 args.pool_threshold, args.hold_window, active=active)
         for t, e, reason, last_signal in episodes:
             cid += 1
             entry_prev_close = float(preclose[t])  # 首个涨停前一交易日收盘价
