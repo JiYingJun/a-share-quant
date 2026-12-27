@@ -20,9 +20,10 @@ body{margin:0;background:#f5f7fa;color:#22303e;
 header{position:sticky;top:0;z-index:20;background:#fff;border-bottom:1px solid var(--border);
        padding:10px 16px 6px;display:flex;flex-wrap:wrap;align-items:center;gap:10px 14px;
        box-shadow:0 1px 4px rgba(20,40,60,.06)}
-.hscroll{flex:0 0 100%;overflow-x:auto;overflow-y:hidden;height:13px;background:#e8eef5;
-         border-radius:6px;border:1px solid #d3dde8}
-.hscroll::-webkit-scrollbar{height:11px}
+.hscroll{position:fixed;left:0;right:0;bottom:0;z-index:30;overflow-x:auto;overflow-y:hidden;
+         height:16px;background:#e8eef5;border-top:1px solid #c8d4e0}
+.hscroll::-webkit-scrollbar{height:13px}
+.hscroll::-webkit-scrollbar-track{background:#e8eef5}
 .hscroll::-webkit-scrollbar-thumb{background:#9fb2c6;border-radius:6px}
 .hscroll-inner{height:1px}
 header h1{font-size:17px;margin:0 8px 0 0;color:#1b2b3b}
@@ -39,7 +40,7 @@ header h1{font-size:17px;margin:0 8px 0 0;color:#1b2b3b}
                    cursor:pointer;color:#22303e;white-space:nowrap}
 .date-range button:hover{background:#eef3f8}
 #zoom-val{min-width:38px;text-align:right;font-variant-numeric:tabular-nums}
-.wrap{overflow:auto;max-height:calc(100vh - 96px);padding:0 0 16px}
+.wrap{overflow:auto;max-height:calc(100vh - 84px);padding:0 0 28px}
 table{border-collapse:separate;border-spacing:0;table-layout:fixed;width:max-content;
       background:#fff;box-shadow:0 2px 10px rgba(20,40,60,.08)}
 th,td{border-right:1px solid var(--border);border-bottom:1px solid var(--border);
@@ -73,8 +74,6 @@ td.is-exit{box-shadow:inset -3px 0 0 #5b8dbd}
 .total-meta{display:block;color:#7a8b9c;font-size:10px;margin-top:2px}
 .cycle-select{margin-top:4px;width:96%;font-size:11px;border:1px solid #c9d5e1;border-radius:3px;
               background:#fff;color:#263445;padding:1px 2px}
-.legend{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0 0;font-size:11px;color:#66788a}
-.legend span{border-radius:3px;padding:1px 6px}
 td.desc.has-reason{cursor:pointer;text-decoration:underline dotted #8a5a1a;text-underline-offset:2px}
 #tip{position:fixed;z-index:60;display:none;max-width:340px;min-width:210px;
      background:#fff;border:1px solid #c4d1de;border-radius:6px;padding:9px 11px;
@@ -146,10 +145,9 @@ tbody tr.dragging td{opacity:.35}
     <button id="zoom-reset">重置</button>
     <button id="order-reset" title="清除自定义排序，恢复按起始日期排序">重置排序</button>
   </div>
-  <div class="hscroll" id="hscroll" title="日期横向滚动"><div class="hscroll-inner" id="hscroll-inner"></div></div>
 </header>
-<div class="legend" id="legend"></div>
 <div class="wrap" id="wrap"><div id="msg">加载数据中…</div></div>
+<div class="hscroll" id="hscroll" title="日期横向滚动"><div class="hscroll-inner" id="hscroll-inner"></div></div>
 <div id="tip"></div>
 <div id="kdrop"></div>
 <div id="kdrag"></div>
@@ -736,9 +734,6 @@ function initData(d){
   document.getElementById('meta').textContent=
     '区间 '+d.meta.data_start+' ~ '+d.meta.data_end+' · '+d.meta.stock_count+' 只股票 · '+
     d.meta.cycle_count+' 个跟踪周期 · 涨停归因 '+d.meta.reason_hits+' 处 · 生成于 '+d.meta.generated_at;
-  const names={o:'一字涨停',y:'涨停',b:'曾涨停',u:'跌停',w:'曾跌停',p:'阳线',g:'阴线',h:'停牌',n:'无数据'};
-  document.getElementById('legend').innerHTML=Object.keys(names).map(k=>
-    '<span style="background:'+HEX[k]+';color:'+FG[k]+'">'+names[k]+'</span>').join('');
   render();
 }
 
