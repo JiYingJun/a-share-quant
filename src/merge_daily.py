@@ -20,8 +20,10 @@ import pandas as pd
 
 try:
     from .build_index import PROJECT_ROOT, add_limit_ratio
+    from .master_store import read_master, write_master, backup_master
 except ImportError:
     from build_index import PROJECT_ROOT, add_limit_ratio
+    from master_store import read_master, write_master, backup_master
 
 DEFAULT_EXTERNAL = Path(
     "/home/kylin/文档/xwechat_files/wxid_3653456527911_adff/msg/file/2026-12/"
@@ -125,7 +127,7 @@ def compute_derived(df: pd.DataFrame) -> pd.DataFrame:
 def main() -> None:
     args = parse_args()
     ext = normalize(pd.read_parquet(args.external))
-    loc = normalize(pd.read_parquet(args.master))
+    loc = normalize(read_master(args.master))
     print(f"外部：{len(ext):,} 行，{ext['date'].nunique()} 天，{ext['code'].nunique()} 只，{len(ext.columns)} 列")
     print(f"本地：{len(loc):,} 行，{loc['date'].nunique()} 天，{loc['code'].nunique()} 只，{len(loc.columns)} 列")
 
@@ -160,9 +162,8 @@ def main() -> None:
     # 备份并写主文件
     args.backup_dir.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    backup = args.backup_dir / f"master_pre_merge_{stamp}.parquet"
-    shutil.copy2(args.master, backup)
-    merged.to_parquet(args.master, engine="pyarrow", compression="snappy", index=False)
+    backup_master(args.master, args.backup_dir, f"master_pre_merge_{stamp}")
+    write_master(merged, args.master)
     print(f"备份：{backup}")
     print(f"主文件：{args.master} → {len(merged):,} 行，{merged['date'].nunique()} 个交易日，"
           f"{merged['code'].nunique()} 只标的，{len(merged.columns)} 列，"

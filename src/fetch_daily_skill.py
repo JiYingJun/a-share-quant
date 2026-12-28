@@ -24,6 +24,11 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+try:
+    from .master_store import write_master
+except ImportError:
+    from master_store import write_master
+
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 START_DATE = "2024-09-24"
 OUTPUT_DIR = PROJECT_ROOT / "a_share_daily_by_date"
@@ -239,8 +244,7 @@ def rebuild_daily_and_master(by_stock_dir: Path, output_dir: Path, master: Path)
 
     master.parent.mkdir(parents=True, exist_ok=True)
     all_df = all_df.sort_values(["date", "code"]).reset_index(drop=True)
-    all_df[[c for c in KEEP_COLS if c in all_df.columns]].to_parquet(
-        master, engine="pyarrow", compression="snappy", index=False)
+    write_master(all_df[[c for c in KEEP_COLS if c in all_df.columns]], master)
     print(f"合并完成：{written} 个交易日文件，主文件 {master}")
     print(f"总行数 {len(all_df):,}，标的数 {all_df['code'].nunique()}，"
           f"日期 {all_df['date'].min().date()} 至 {all_df['date'].max().date()}")

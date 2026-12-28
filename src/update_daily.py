@@ -40,11 +40,13 @@ import requests
 
 try:
     from .build_index import PROJECT_ROOT
+    from .master_store import read_master, write_master, backup_master
     from . import merge_daily
     from . import fetch_limit_reasons as flr
     from . import download_daily as dd
 except ImportError:
     from build_index import PROJECT_ROOT
+    from master_store import read_master, write_master, backup_master
     import merge_daily
     import fetch_limit_reasons as flr
     import download_daily as dd
@@ -82,7 +84,7 @@ _BS_READY = False
 def master_max_date() -> str | None:
     if not MASTER_PATH.exists():
         return None
-    s = pd.read_parquet(MASTER_PATH, columns=["date"])["date"]
+    s = read_master(MASTER_PATH, columns=["date"])["date"]
     if s.empty:
         return None
     return pd.to_datetime(s).max().strftime("%Y-%m-%d")
@@ -419,7 +421,7 @@ def merge_new_dates(rows_by_date: dict[str, pd.DataFrame]) -> None:
         return
     if not MASTER_PATH.exists():
         raise RuntimeError(f"主日线文件不存在：{MASTER_PATH}")
-    master = merge_daily.normalize(pd.read_parquet(MASTER_PATH))
+    master = merge_daily.normalize(read_master(MASTER_PATH))
     master_cols = list(master.columns)
     new_frames: list[pd.DataFrame] = []
     DAILY_DIR.mkdir(parents=True, exist_ok=True)
@@ -446,9 +448,8 @@ def merge_new_dates(rows_by_date: dict[str, pd.DataFrame]) -> None:
     merged = merged.drop_duplicates(subset=["date", "code"], keep="last")
     merged = merge_daily.compute_derived(merged)
     merged = merged[[c for c in master_cols]]
-    BACKUP_MASTER.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(MASTER_PATH, BACKUP_MASTER)
-    merged.to_parquet(MASTER_PATH, engine="pyarrow", compression="snappy", index=False)
+    backup_master(MASTER_PATH, BACKUP_MASTER.parent, BACKUP_MASTER.stem)
+    write_master(merged, MASTER_PATH)
 
 
 # ---------------------------------------------------------------------------
@@ -488,7 +489,7 @@ def update_limit_reasons(check_dates: list[str], reporter,
     if not check_dates:
         return []
     REASONS_DIR.mkdir(parents=True, exist_ok=True)
-    master = pd.read_parquet(
+    master = read_master(
         MASTER_PATH, columns=["date", "close_limit_up", "ever_limit_up"])
     master["date_s"] = pd.to_datetime(master["date"]).dt.strftime("%Y-%m-%d")
     cand = master[master["date_s"].isin(set(check_dates))]
@@ -566,7 +567,7 @@ def check_and_update(now: datetime | None = None, force_rebuild: bool = False,
 
         rows_by_date: dict[str, pd.DataFrame] = {}
         if missing:
-            master = pd.read_parquet(MASTER_PATH)
+            master = read_master(MASTER_PATH)
             master["date"] = pd.to_datetime(master["date"])
             last_date = master["date"].max()
             last_rows = master[master["date"] == last_date].copy()

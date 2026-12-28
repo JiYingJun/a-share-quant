@@ -22,6 +22,11 @@ import baostock as bs
 import numpy as np
 import pandas as pd
 
+try:
+    from .master_store import write_master
+except ImportError:
+    from master_store import write_master
+
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
 START_DATE = "2024-09-24"
@@ -239,8 +244,7 @@ def merge_master(output_dir: Path, master_path: Path) -> None:
     master = master.dropna(subset=["date"])
     master = master.drop_duplicates(subset=["code", "date"], keep="last")
     master = master.sort_values(["date", "code"]).reset_index(drop=True)
-    master_path.parent.mkdir(parents=True, exist_ok=True)
-    master.to_parquet(master_path, engine="pyarrow", compression="snappy", index=False)
+    write_master(master, master_path)
     print(f"主文件：{master_path}")
     print(f"总行数：{len(master):,}，标的数：{master['code'].nunique()}，"
           f"日期范围：{master['date'].min().date()} 至 {master['date'].max().date()}")

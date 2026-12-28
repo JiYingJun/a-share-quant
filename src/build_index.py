@@ -24,6 +24,11 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+try:
+    from .master_store import read_master
+except ImportError:
+    from master_store import read_master
+
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
 DEFAULT_CANDIDATES = [
@@ -68,7 +73,7 @@ def locate_input(explicit: Path | None) -> Path:
 
 
 def load_daily(path: Path) -> pd.DataFrame:
-    df = pd.read_parquet(path)
+    df = read_master(path)
     missing = REQUIRED_COLUMNS - set(df.columns)
     if missing:
         raise ValueError(f"主日线文件缺少必要列：{sorted(missing)}；实际列为 {list(df.columns)}")
