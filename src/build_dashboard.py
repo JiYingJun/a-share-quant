@@ -31,8 +31,135 @@ DEFAULT_TRACKING_ROOT = PROJECT_ROOT / "tracking_pool"
 DEFAULT_REASONS_DIR = PROJECT_ROOT / "data" / "limit_reasons"
 DEFAULT_START_DATE = "2026-12-01"
 RECORD_FILE_NAME = "操作记录.json"
-RECORD_DESCRIPTION = ("龙图腾看板操作记录：保存排序、标签、筛选、搜索词、起始日期与缩放等操作历史；"
-                      "由看板「导出记录」下载并覆盖此文件，生成/更新看板时自动读取。")
+RECORD_DESCRIPTION = ("龙图腾看板操作记录：保存排序、标签、自定义标签、标签筛选、名称搜索词、"
+                      "起始日期与缩放等当前状态及最近操作历史；关联记录文件后由看板自动写回，"
+                      "也可导出/导入；生成/更新看板时自动读取。")
+RECORD_HISTORY_LIMIT = 300
+
+
+def default_record_state() -> dict:
+    return {"order": [], "tags": {}, "custom_tags": [], "tag_filter": [],
+            "name_filter": "", "start_date": None, "zoom": 100}
+
+
+def normalize_record_state(state) -> dict:
+    out = default_record_state()
+    if not isinstance(state, dict):
+        return out
+    order = state.get("order")
+    if isinstance(order, list):
+        out["order"] = [x for x in order if isinstance(x, str)]
+    tags = state.get("tags")
+    if isinstance(tags, dict):
+        for k, v in tags.items():
+            if isinstance(k, str) and isinstance(v, str) and v:
+                out["tags"][k] = v[:10]
+    for key in ("custom_tags", "tag_filter"):
+        val = state.get(key)
+        if isinstance(val, list):
+            out[key] = [x for x in val if isinstance(x, str)]
+    if isinstance(state.get("name_filter"), str):
+        out["name_filter"] = state["name_filter"]
+    if isinstance(state.get("start_date"), str) and state["start_date"]:
+        out["start_date"] = state["start_date"]
+    try:
+        z = float(state.get("zoom", 100))
+        if z > 0:
+            out["zoom"] = max(70, min(220, int(round(z / 5) * 5)))
+    except (TypeError, ValueError):
+        pass
+    return out
+
+
+def state_from_history(history: list) -> dict:
+    """把旧版 v1 操作历史重放成当前状态，兼容旧记录文件。"""
+    st = default_record_state()
+    for op in history:
+        if not isinstance(op, dict):
+            continue
+        t = op.get("type")
+        if t in ("order_move", "order_set"):
+            order = op.get("order")
+            if isinstance(order, list):
+                st["order"] = [x for x in order if isinstance(x, str)]
+        elif t == "order_reset":
+            st["order"] = []
+        elif t == "tag_set":
+            key = op.get("key")
+            if isinstance(key, str):
+                tag = op.get("tag")
+                if isinstance(tag, str) and tag:
+                    st["tags"][key] = tag[:10]
+                else:
+                    st["tags"].pop(key, None)
+        elif t == "tag_clear":
+            key = op.get("key")
+            if isinstance(key, str):
+                st["tags"].pop(key, None)
+        elif t == "custom_tag_add":
+            tag = op.get("tag")
+            if isinstance(tag, str) and tag and tag not in st["custom_tags"]:
+                st["custom_tags"].append(tag)
+        elif t == "tag_filter_set":
+            tags = op.get("tags")
+            if isinstance(tags, list):
+                st["tag_filter"] = [x for x in tags if isinstance(x, str)]
+        elif t == "name_filter_set":
+            val = op.get("value")
+            st["name_filter"] = val if isinstance(val, str) else ""
+        elif t == "start_date_set":
+            val = op.get("value")
+            if isinstance(val, str) and val:
+                st["start_date"] = val
+        elif t == "zoom_set":
+            val = op.get("value")
+            if isinstance(val, (int, float)):
+                st["zoom"] = max(70, min(220, int(round(val / 5) * 5)))
+    return st
+
+
+def normalize_record(obj) -> dict:
+    if isinstance(obj, list):
+        obj = {"history": obj}
+    if not isinstance(obj, dict):
+        return {"version": 2, "description": RECORD_DESCRIPTION, "updated_at": None,
+                "state": default_record_state(), "history": []}
+    history = obj.get("history")
+    history = [x for x in history if isinstance(x, dict)] if isinstance(history, list) else []
+    history = history[-RECORD_HISTORY_LIMIT:]
+    if isinstance(obj.get("state"), dict):
+        state = normalize_record_state(obj["state"])
+    elif history:
+        state = state_from_history(history)
+    else:
+        state = default_record_state()
+    desc = obj.get("description")
+    return {
+        "version": 2,
+        "description": desc if isinstance(desc, str) and desc else RECORD_DESCRIPTION,
+        "updated_at": obj.get("updated_at") if isinstance(obj.get("updated_at"), str) else None,
+        "state": state,
+        "history": history,
+    }
+
+
+def load_or_create_record(out_dir: Path) -> dict:
+    """读取看板同目录的操作记录文件（兼容旧版历史格式）；不存在时新建空记录文件。"""
+    path = out_dir / RECORD_FILE_NAME
+    default = {"version": 2, "description": RECORD_DESCRIPTION, "updated_at": None,
+               "state": default_record_state(), "history": []}
+    if path.exists():
+        try:
+            obj = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(obj, (dict, list)):
+                return normalize_record(obj)
+            print(f"警告：操作记录文件格式异常，按空记录处理：{path}")
+        except Exception as exc:
+            print(f"警告：操作记录文件读取失败（{exc}），按空记录处理：{path}")
+        return default
+    path.write_text(json.dumps(default, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    print(f"已新建操作记录文件：{path}")
+    return default
 
 
 def fetch_names(codes: list[str]) -> dict[str, str]:
@@ -266,6 +393,19 @@ CHANGELOG = [
             "点击「导入记录」选择任一操作记录文件，可立即按该文件重放全部操作历史。",
         ],
     },
+    {
+        "version": "v2026.12.28.1",
+        "type": "功能优化",
+        "title": "记录文件自动保存与状态快照",
+        "desc": "规则：操作记录改为保存当前完整状态（排序、标签、自定义标签、标签筛选、搜索词、起始日期、缩放）并保留最近操作历史；关联 dashboard/操作记录.json 后每次操作防抖 500ms 自动写回该文件；生成/更新看板时自动读取并内嵌，打开时在记录文件、内嵌记录与浏览器本地缓存中取最新的一份。",
+        "steps": [
+            "首次使用点击工具栏「关联记录文件」，选择 dashboard/操作记录.json 并允许写入（Chrome/Edge 支持；句柄保存在浏览器本地，下次打开无需重选；若浏览器提示需授权，再点一次该按钮确认即可）。",
+            "之后调整排序、标签、标签筛选、搜索词、起始日期或缩放，修改约 0.5 秒后自动写入该记录文件，工具栏下方状态行显示最近写入时间。",
+            "运行 python3 src/update_daily.py 更新数据时，会自动读取该记录文件并内嵌到新看板，打开后保持原有排序、标签与筛选。",
+            "换电脑或浏览器时，将 dashboard/操作记录.json 一并拷走并点击「关联记录文件」选择它即可；仍可用「导出记录」「导入记录」手动备份与恢复。",
+            "不支持直接关联文件的浏览器继续使用浏览器本地保存，可用导出/导入备份。",
+        ],
+    },
 ]
 DASHBOARD_VERSION = CHANGELOG[-1]["version"]
 
@@ -438,35 +578,6 @@ def build_payload(args: argparse.Namespace) -> dict:
     }
 
 
-def load_or_create_record(out_dir: Path) -> dict:
-    """读取看板同目录的操作记录文件；不存在时新建空记录文件。"""
-    path = out_dir / RECORD_FILE_NAME
-    default = {
-        "version": 1,
-        "description": RECORD_DESCRIPTION,
-        "updated_at": None,
-        "history": [],
-    }
-    if path.exists():
-        try:
-            obj = json.loads(path.read_text(encoding="utf-8"))
-            if isinstance(obj, dict):
-                history = obj.get("history")
-                return {
-                    "version": obj.get("version", 1),
-                    "description": obj.get("description", RECORD_DESCRIPTION),
-                    "updated_at": obj.get("updated_at"),
-                    "history": history if isinstance(history, list) else [],
-                }
-            print(f"警告：操作记录文件格式异常，按空记录处理：{path}")
-        except Exception as exc:
-            print(f"警告：操作记录文件读取失败（{exc}），按空记录处理：{path}")
-        return default
-    path.write_text(json.dumps(default, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    print(f"已新建操作记录文件：{path}")
-    return default
-
-
 HTML_TEMPLATE = """<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
@@ -503,6 +614,8 @@ header h1{font-size:17px;margin:0 8px 0 0;color:#1b2b3b}
                 cursor:pointer;color:#22303e;white-space:nowrap}
 .toolbar button:hover{background:#eef3f8}
 .toolbar input[type=search]{border:1px solid #c6d2de;border-radius:4px;padding:4px 8px;width:150px}
+#record-link{border-color:#7a97b3;color:#1b3a57;font-weight:600}
+.record-status{flex-basis:100%;color:#66788a;font-size:11px;line-height:1.4;margin:-4px 0 -2px;text-align:right}
 .date-range{display:flex;align-items:center;gap:5px;font-size:12px;white-space:nowrap}
 .date-range input[type=date]{border:1px solid #c6d2de;border-radius:4px;padding:3px 5px;font-size:12px}
 .date-range button{border:1px solid #c6d2de;background:#fff;border-radius:4px;padding:3px 7px;
@@ -667,10 +780,12 @@ tbody tr.dragging td{opacity:.35}
     <button id="zoom-in" title="放大">＋</button>
     <button id="zoom-reset">重置</button>
     <button id="order-reset" title="清除自定义排序，恢复按起始日期排序">重置排序</button>
-    <button id="record-export" title="下载操作记录文件，保存到 dashboard/操作记录.json">导出记录</button>
-    <button id="record-import" title="选择 dashboard/操作记录.json 并重放其中全部操作">导入记录</button>
+    <button id="record-link" title="关联 dashboard/操作记录.json，之后每次操作自动写回该文件（需 Chrome/Edge）">关联记录文件</button>
+    <button id="record-export" title="下载操作记录.json，可用于备份或放到 dashboard/ 目录">导出记录</button>
+    <button id="record-import" title="选择操作记录文件并应用其中全部设置">导入记录</button>
     <input type="file" id="record-file" accept=".json,application/json" hidden>
   </div>
+  <div class="record-status" id="record-status"></div>
 </header>
 <div class="wrap" id="wrap"><div id="msg">加载数据中…</div></div>
 <div class="hscroll" id="hscroll" title="日期横向滚动"><div class="hscroll-inner" id="hscroll-inner"></div></div>
@@ -703,7 +818,13 @@ const DASHBOARD_VERSION=__VERSION__;
 const CHANGELOG=__CHANGELOG__;
 const INLINE_RECORD=__INLINE_RECORD__;
 const HISTORY_KEY='longtutu_operation_history_v1';
+const RECORD_CACHE_KEY='longtutu_record_v2';
+const RECORD_FS_DB='longtutu_record_fs_v1';
+const RECORD_HISTORY_LIMIT=300;
+const RECORD_DEFAULT_DESC='龙图腾看板操作记录：保存排序、标签、自定义标签、标签筛选、搜索词、起始日期与缩放等当前状态及最近操作历史；关联记录文件后由看板自动写回，也可导出/导入；生成/更新看板时自动读取。';
 let OP_HISTORY=[], REPLAYING=false;
+let CURRENT_RECORD=null, FILE_HANDLE=null, FILE_PERMISSION='none';
+let FILE_SAVE_TIMER=null, LAST_SAVE_ISO=null, LAST_FILE_SAVE_ISO=null;
 const WD=['日','一','二','三','四','五','六'];
 const HEX=__HEX__, FG=__FG__, BOLD=new Set(__BOLD__);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -714,16 +835,88 @@ function nowStr(){
   return d.getFullYear()+'-'+p(d.getMonth()+1)+'-'+p(d.getDate())+' '+
     p(d.getHours())+':'+p(d.getMinutes())+':'+p(d.getSeconds());
 }
+function nowIso(){return new Date().toISOString();}
+function nextUpdatedAt(){
+  const now=Date.now();
+  const prev=Date.parse((CURRENT_RECORD&&CURRENT_RECORD.updated_at)||'')||0;
+  return new Date(now>prev?now:prev+1).toISOString();
+}
+function fmtClock(iso){
+  const d=iso?new Date(iso):new Date();
+  if(Number.isNaN(d.getTime())) return '';
+  const p=n=>String(n).padStart(2,'0');
+  return p(d.getHours())+':'+p(d.getMinutes())+':'+p(d.getSeconds());
+}
 function saveHistory(){try{localStorage.setItem(HISTORY_KEY,JSON.stringify(OP_HISTORY));}catch(e){}}
-function pushOp(op){if(REPLAYING) return; OP_HISTORY.push(Object.assign({time:nowStr()},op)); saveHistory();}
 function normalizeHistory(arr){
   if(!Array.isArray(arr)) return [];
   return arr.filter(x=>x&&typeof x==='object'&&!Array.isArray(x));
 }
-function saveAllState(){
-  saveOrder(); saveTags(); saveCustomTags(); saveTagFilter();
+function normalizeStringList(arr){
+  return Array.isArray(arr)?arr.filter(x=>typeof x==='string'):[];
+}
+function defaultState(){
+  return {order:[],tags:{},custom_tags:[],tag_filter:[],name_filter:'',start_date:null,zoom:100};
+}
+function normalizeState(s){
+  const out=defaultState();
+  if(!s||typeof s!=='object'||Array.isArray(s)) return out;
+  out.order=normalizeStringList(s.order);
+  if(s.tags&&typeof s.tags==='object'&&!Array.isArray(s.tags)){
+    Object.keys(s.tags).forEach(k=>{
+      const v=s.tags[k];
+      if(typeof v==='string'&&v) out.tags[k]=v.slice(0,10);
+    });
+  }
+  out.custom_tags=normalizeStringList(s.custom_tags).filter(x=>x);
+  out.tag_filter=normalizeStringList(s.tag_filter);
+  out.name_filter=typeof s.name_filter==='string'?s.name_filter:'';
+  out.start_date=(typeof s.start_date==='string'&&s.start_date)?s.start_date:null;
+  const z=Number(s.zoom);
+  out.zoom=(Number.isFinite(z)&&z>0)?Math.max(70,Math.min(220,Math.round(z/5)*5)):100;
+  return out;
+}
+function defaultStartDate(){
+  if(!DATA||!DATA.meta) return null;
+  const ds=DATA.meta.dates||[];
+  return ds.length?ds[Math.max(0,ds.length-30)]:null;
+}
+function meaningfulState(s){
+  if(!s) return false;
+  const ds=defaultStartDate();
+  const sd=!!(s.start_date&&ds&&s.start_date!==ds);
+  return !!(s.order.length||Object.keys(s.tags).length||s.custom_tags.length||
+    s.tag_filter.length||s.name_filter||Number(s.zoom)!==100||sd);
+}
+function collectState(){
+  const inp=document.getElementById('filter');
+  const sd=document.getElementById('start-date');
+  const zm=document.getElementById('zoom');
+  return normalizeState({
+    order:CUSTOM_ORDER.slice(),
+    tags:Object.assign({},TAGS),
+    custom_tags:CUSTOM_TAGS.slice(),
+    tag_filter:TAG_FILTER.slice(),
+    name_filter:inp?(inp.value||''):'',
+    start_date:sd?sd.value:null,
+    zoom:zm?Number(zm.value):100
+  });
+}
+function saveLegacyState(){
+  try{saveOrder(); saveTags(); saveCustomTags(); saveTagFilter();}catch(e){}
   const inp=document.getElementById('filter');
   try{localStorage.setItem(NAME_FILTER_KEY,inp?(inp.value||''):'');}catch(e){}
+}
+function applyState(raw){
+  const s=normalizeState(raw);
+  CUSTOM_ORDER=s.order.slice();
+  TAGS=Object.assign({},s.tags);
+  CUSTOM_TAGS=s.custom_tags.slice();
+  TAG_FILTER=s.tag_filter.slice();
+  const inp=document.getElementById('filter'); if(inp) inp.value=s.name_filter;
+  const sd=document.getElementById('start-date'); if(sd) sd.value=s.start_date||defaultStartDate()||'';
+  setZoom(s.zoom);
+  saveLegacyState();
 }
 function resetStateFromDefaults(){
   CUSTOM_ORDER=[]; TAGS={}; CUSTOM_TAGS=[]; TAG_FILTER=[];
@@ -763,14 +956,11 @@ function applyOp(op){
     case 'zoom_set': if(typeof op.value==='number') setZoom(op.value); break;
   }
 }
-function replayHistory(){
+function stateFromHistory(arr){
+  resetStateFromDefaults();
   REPLAYING=true;
-  try{OP_HISTORY.forEach(applyOp);} finally {REPLAYING=false;}
-}
-function historyPrefixMatch(big,small){
-  if(small.length>big.length) return false;
-  for(let i=0;i<small.length;i++){if(JSON.stringify(big[i])!==JSON.stringify(small[i])) return false;}
-  return true;
+  try{normalizeHistory(arr).forEach(applyOp);}finally{REPLAYING=false;}
+  return collectState();
 }
 function legacyStateOps(){
   const ops=[];
@@ -783,23 +973,260 @@ function legacyStateOps(){
   const t=nowStr();
   return ops.map(op=>Object.assign({time:t},op));
 }
-function initOperationHistory(){
-  const embedded=normalizeHistory(INLINE_RECORD&&Array.isArray(INLINE_RECORD.history)?INLINE_RECORD.history:[]);
-  let local=[];
-  try{local=normalizeHistory(JSON.parse(localStorage.getItem(HISTORY_KEY)||'[]'));}catch(e){local=[];}
-  if(embedded.length){
-    // 记录文件优先：仅当本地历史是在记录文件基础上继续追加时保留新增部分，否则以记录文件为准
-    OP_HISTORY=(local.length>embedded.length&&historyPrefixMatch(local,embedded))?local:embedded.slice();
-  }else if(local.length){
-    OP_HISTORY=local;
-  }else{
-    OP_HISTORY=legacyStateOps();
+function buildRecordObj(state,history,updatedAt,description){
+  return {
+    version:2,
+    description:(typeof description==='string'&&description)?description:RECORD_DEFAULT_DESC,
+    updated_at:updatedAt||null,
+    state:normalizeState(state),
+    history:normalizeHistory(history).slice(-RECORD_HISTORY_LIMIT)
+  };
+}
+function buildRecord(updatedAt){
+  return buildRecordObj(collectState(), OP_HISTORY, updatedAt,
+    (CURRENT_RECORD&&CURRENT_RECORD.description)||RECORD_DEFAULT_DESC);
+}
+function normalizeRecord(obj){
+  if(Array.isArray(obj)) obj={history:obj};
+  if(!obj||typeof obj!=='object') return null;
+  const history=normalizeHistory(obj.history||[]).slice(-RECORD_HISTORY_LIMIT);
+  let state=null;
+  if(obj.state&&typeof obj.state==='object'&&!Array.isArray(obj.state)){
+    state=normalizeState(obj.state);
+  }else if(history.length){
+    state=stateFromHistory(history);
   }
-  resetStateFromDefaults();
-  replayHistory();
+  if(!state) return null;
+  return {
+    version:2,
+    description:(typeof obj.description==='string'&&obj.description)?obj.description:RECORD_DEFAULT_DESC,
+    updated_at:(typeof obj.updated_at==='string'&&obj.updated_at)?obj.updated_at:null,
+    state,
+    history
+  };
+}
+function cacheCurrentRecord(rec){
+  CURRENT_RECORD=rec;
+  try{localStorage.setItem(RECORD_CACHE_KEY,JSON.stringify(rec));}catch(e){}
+}
+function pushOp(op){
+  if(REPLAYING) return;
+  OP_HISTORY.push(Object.assign({time:nowStr()},op));
+  if(OP_HISTORY.length>RECORD_HISTORY_LIMIT) OP_HISTORY=OP_HISTORY.slice(-RECORD_HISTORY_LIMIT);
+  saveHistory();
+  scheduleRecordSave();
+}
+function updateRecordStatus(extra){
+  const el=document.getElementById('record-status'); if(!el) return;
+  let msg;
+  if(FILE_HANDLE&&FILE_PERMISSION==='granted'){
+    msg='记录文件「'+(FILE_HANDLE.name||'操作记录.json')+'」已关联：每次操作后自动写回'+
+      (LAST_FILE_SAVE_ISO?(' · 最近写入 '+fmtClock(LAST_FILE_SAVE_ISO)):'');
+  }else if(FILE_HANDLE){
+    msg='记录文件「'+(FILE_HANDLE.name||'操作记录.json')+'」尚未授权写入：点击「关联记录文件」确认授权后自动保存';
+  }else{
+    msg='记录文件未关联：当前修改保存在本浏览器'+(LAST_SAVE_ISO?('（最近保存 '+fmtClock(LAST_SAVE_ISO)+'）'):'')+
+      '；点击「关联记录文件」可自动写回 dashboard/操作记录.json';
+  }
+  if(extra) msg+=' · '+extra;
+  el.textContent=msg;
+}
+function scheduleRecordSave(){
+  const rec=buildRecord(nextUpdatedAt());
+  cacheCurrentRecord(rec);
+  LAST_SAVE_ISO=rec.updated_at;
+  saveLegacyState(); saveHistory();
+  updateRecordStatus();
+  if(FILE_HANDLE&&FILE_PERMISSION==='granted'){
+    if(FILE_SAVE_TIMER) clearTimeout(FILE_SAVE_TIMER);
+    FILE_SAVE_TIMER=setTimeout(()=>{
+      FILE_SAVE_TIMER=null;
+      if(FILE_HANDLE&&FILE_PERMISSION==='granted') writeRecordToHandle(FILE_HANDLE, CURRENT_RECORD);
+    },500);
+  }
+}
+function idbOpen(){
+  return new Promise((resolve,reject)=>{
+    if(!('indexedDB' in window)){reject(new Error('浏览器不支持 IndexedDB')); return;}
+    let req;
+    try{req=indexedDB.open(RECORD_FS_DB,1);}catch(e){reject(e); return;}
+    req.onupgradeneeded=()=>{const db=req.result; if(!db.objectStoreNames.contains('kv')) db.createObjectStore('kv');};
+    req.onsuccess=()=>resolve(req.result);
+    req.onerror=()=>reject(req.error||new Error('IndexedDB 打开失败'));
+  });
+}
+function idbGet(key){
+  return idbOpen().then(db=>new Promise((resolve,reject)=>{
+    try{
+      const tx=db.transaction('kv','readonly');
+      const r=tx.objectStore('kv').get(key);
+      r.onsuccess=()=>resolve(r.result||null);
+      r.onerror=()=>reject(r.error);
+    }catch(e){reject(e);}
+  }));
+}
+function idbPut(key,val){
+  return idbOpen().then(db=>new Promise((resolve,reject)=>{
+    try{
+      const tx=db.transaction('kv','readwrite');
+      tx.objectStore('kv').put(val,key);
+      tx.oncomplete=()=>resolve(true);
+      tx.onerror=()=>reject(tx.error);
+    }catch(e){reject(e);}
+  }));
+}
+async function checkWritePermission(handle,request){
+  if(!handle||typeof handle.queryPermission!=='function') return 'granted';
+  try{
+    let p=await handle.queryPermission({mode:'readwrite'});
+    if(p!=='granted'&&request&&typeof handle.requestPermission==='function'){
+      p=await handle.requestPermission({mode:'readwrite'});
+    }
+    return p;
+  }catch(e){ return request?'denied':'prompt'; }
+}
+async function writeRecordToHandle(handle, rec){
+  try{
+    const perm=await checkWritePermission(handle,false);
+    if(perm!=='granted'){FILE_PERMISSION=perm||'prompt'; updateRecordStatus(); return false;}
+    const w=await handle.createWritable();
+    await w.write(JSON.stringify(rec,null,2)+String.fromCharCode(10));
+    await w.close();
+    FILE_PERMISSION='granted';
+    LAST_FILE_SAVE_ISO=nowIso();
+    updateRecordStatus();
+    return true;
+  }catch(err){
+    FILE_PERMISSION=(err&&err.name==='NotAllowedError')?'prompt':'error';
+    updateRecordStatus('自动写入记录文件失败：'+((err&&err.message)||err));
+    return false;
+  }
+}
+async function syncWithRecordFile(handle){
+  let fileRec=null, readErr=null;
+  try{
+    const file=await handle.getFile();
+    const text=await file.text();
+    if(text.trim()){
+      let obj;
+      try{obj=JSON.parse(text);}catch(e){throw new Error('不是有效的 JSON：'+e.message);}
+      fileRec=normalizeRecord(obj);
+      if(!fileRec||!fileRec.state) throw new Error('缺少有效的 state 或 history 字段');
+    }
+  }catch(err){readErr=err;}
+  if(readErr){
+    updateRecordStatus('读取「'+(handle.name||'记录文件')+'」失败：'+((readErr&&readErr.message)||readErr));
+    return false;
+  }
+  const cur=CURRENT_RECORD||buildRecord(null);
+  if(fileRec&&fileRec.state){
+    const tf=Date.parse(fileRec.updated_at||'')||0;
+    const tc=Date.parse(cur.updated_at||'')||0;
+    const fileWins=(tf>tc)||(tf===tc&&meaningfulState(fileRec.state)&&!meaningfulState(cur.state));
+    if(fileWins){
+      OP_HISTORY=(fileRec.history||[]).slice(-RECORD_HISTORY_LIMIT);
+      applyState(fileRec.state);
+      constrainStartDate();
+      CURRENT_RECORD=buildRecordObj(collectState(), OP_HISTORY, fileRec.updated_at, fileRec.description);
+      cacheCurrentRecord(CURRENT_RECORD);
+      LAST_SAVE_ISO=CURRENT_RECORD.updated_at;
+      LAST_FILE_SAVE_ISO=null;
+      saveLegacyState(); saveHistory();
+      updateRecordStatus('已载入文件中的状态');
+      render();
+      return true;
+    }
+  }
+  const ts=nowIso();
+  CURRENT_RECORD=buildRecordObj(collectState(), OP_HISTORY, cur.updated_at||ts, cur.description);
+  cacheCurrentRecord(CURRENT_RECORD);
+  LAST_SAVE_ISO=CURRENT_RECORD.updated_at;
+  saveLegacyState(); saveHistory();
+  return await writeRecordToHandle(handle, CURRENT_RECORD);
+}
+async function restoreLinkedRecordFile(){
+  if(!('indexedDB' in window)) return;
+  let handle=null;
+  try{handle=await idbGet('record');}catch(e){return;}
+  if(!handle) return;
+  FILE_HANDLE=handle;
+  FILE_PERMISSION=await checkWritePermission(handle,false);
+  if(FILE_PERMISSION==='granted'){
+    await syncWithRecordFile(handle);
+  }else{
+    updateRecordStatus();
+  }
+}
+async function linkRecordFile(){
+  if(!window.showOpenFilePicker){
+    alert('当前浏览器不支持直接关联本地文件（File System Access API，建议使用 Chrome 或 Edge）；可继续使用「导出记录」「导入记录」手动保存。');
+    return;
+  }
+  try{
+    if(FILE_HANDLE&&FILE_PERMISSION!=='granted'){
+      const p=await checkWritePermission(FILE_HANDLE,true);
+      if(p==='granted'){
+        FILE_PERMISSION='granted';
+        await syncWithRecordFile(FILE_HANDLE);
+        return;
+      }
+    }
+    const picked=await window.showOpenFilePicker({
+      multiple:false,
+      types:[{description:'操作记录 JSON', accept:{'application/json':['.json']}}]
+    });
+    const handle=Array.isArray(picked)?picked[0]:picked;
+    if(!handle) return;
+    const perm=await checkWritePermission(handle,true);
+    if(perm!=='granted'){
+      updateRecordStatus('未获得写入授权，无法自动保存到所选文件');
+      return;
+    }
+    FILE_HANDLE=handle; FILE_PERMISSION='granted';
+    try{await idbPut('record', handle);}catch(e){}
+    await syncWithRecordFile(handle);
+  }catch(err){
+    if(err&&err.name==='AbortError') return;
+    alert('关联记录文件失败：'+((err&&err.message)||err));
+  }
+}
+function initOperationHistory(){
+  let embedded=null, local=null;
+  try{embedded=INLINE_RECORD?normalizeRecord(INLINE_RECORD):null;}catch(e){embedded=null;}
+  try{
+    const raw=localStorage.getItem(RECORD_CACHE_KEY);
+    if(raw) local=normalizeRecord(JSON.parse(raw));
+  }catch(e){local=null;}
+  let chosen=null;
+  if(embedded&&local){
+    const te=Date.parse(embedded.updated_at||'')||0;
+    const tl=Date.parse(local.updated_at||'')||0;
+    chosen=(tl>te)?local:embedded;
+  }else{
+    chosen=local||embedded||null;
+  }
+  const legacyState=collectState();
+  const legacyOps=legacyStateOps();
+  if(!chosen){
+    chosen=buildRecordObj(legacyState, [], null, RECORD_DEFAULT_DESC);
+    OP_HISTORY=legacyOps;
+  }else{
+    OP_HISTORY=(chosen.history||[]).slice();
+    if(!chosen.updated_at&&!meaningfulState(chosen.state)&&meaningfulState(legacyState)){
+      chosen=buildRecordObj(legacyState, OP_HISTORY, null, chosen.description);
+      if(!OP_HISTORY.length) OP_HISTORY=legacyOps;
+    }
+  }
+  applyState(chosen.state);
   constrainStartDate();
-  saveAllState(); saveHistory();
+  OP_HISTORY=normalizeHistory(OP_HISTORY).slice(-RECORD_HISTORY_LIMIT);
+  CURRENT_RECORD=buildRecordObj(collectState(), OP_HISTORY, chosen.updated_at, chosen.description);
+  LAST_SAVE_ISO=CURRENT_RECORD.updated_at;
+  cacheCurrentRecord(CURRENT_RECORD);
+  saveLegacyState(); saveHistory();
+  updateRecordStatus();
   render();
+  restoreLinkedRecordFile();
 }
 
 function syncHScroll(){
@@ -1527,35 +1954,51 @@ document.addEventListener('keydown',e=>{if(e.key==='Escape'){hideTip();if(KSTATE
 document.getElementById('wrap').addEventListener('scroll',hideTip);
 window.addEventListener('resize',()=>{hideTip();closeTagPops();if(KSTATE)drawKline();});
 renderChangelog();
-const RECORD_DEFAULT_DESC='龙图腾看板操作记录：保存排序、标签、筛选、搜索词、起始日期与缩放等操作历史；由看板「导出记录」下载并覆盖此文件，生成/更新看板时自动读取。';
+function scheduleFileWrite(){
+  if(FILE_HANDLE&&FILE_PERMISSION==='granted'){
+    if(FILE_SAVE_TIMER) clearTimeout(FILE_SAVE_TIMER);
+    FILE_SAVE_TIMER=setTimeout(()=>{
+      FILE_SAVE_TIMER=null;
+      if(FILE_HANDLE&&FILE_PERMISSION==='granted') writeRecordToHandle(FILE_HANDLE, CURRENT_RECORD);
+    },500);
+  }
+}
 function exportRecord(){
   flushNameFilter();
-  const rec={
-    version:1,
-    description:(INLINE_RECORD&&INLINE_RECORD.description)||RECORD_DEFAULT_DESC,
-    updated_at:new Date().toISOString(),
-    history:OP_HISTORY.slice()
-  };
-  const blob=new Blob([JSON.stringify(rec,null,2)+'\n'],{type:'application/json'});
+  const rec=buildRecordObj(collectState(), OP_HISTORY, nextUpdatedAt(),
+    (CURRENT_RECORD&&CURRENT_RECORD.description)||RECORD_DEFAULT_DESC);
+  cacheCurrentRecord(rec);
+  LAST_SAVE_ISO=rec.updated_at;
+  saveLegacyState(); saveHistory(); updateRecordStatus();
+  const blob=new Blob([JSON.stringify(rec,null,2)+String.fromCharCode(10)],{type:'application/json'});
   const a=document.createElement('a');
   const url=URL.createObjectURL(blob);
   a.href=url; a.download='操作记录.json';
   document.body.appendChild(a); a.click(); a.remove();
   setTimeout(()=>URL.revokeObjectURL(url),1000);
 }
+function applyExternalRecord(rec){
+  OP_HISTORY=(rec.history||[]).slice(-RECORD_HISTORY_LIMIT);
+  applyState(rec.state);
+  constrainStartDate();
+  CURRENT_RECORD=buildRecordObj(collectState(), OP_HISTORY, nextUpdatedAt(), rec.description);
+  cacheCurrentRecord(CURRENT_RECORD);
+  LAST_SAVE_ISO=CURRENT_RECORD.updated_at;
+  saveLegacyState(); saveHistory(); updateRecordStatus();
+  render();
+  scheduleFileWrite();
+}
 function importRecordText(text){
   let obj;
-  try{obj=JSON.parse(text);}catch(e){alert('记录文件不是有效的 JSON：'+e.message); return;}
-  const arr=Array.isArray(obj&&obj.history)?obj.history:(Array.isArray(obj)?obj:null);
-  if(!arr){alert('记录文件格式无效：缺少 history 数组'); return;}
-  OP_HISTORY=normalizeHistory(arr);
-  resetStateFromDefaults();
-  replayHistory();
-  constrainStartDate();
-  saveAllState(); saveHistory();
-  render();
-  alert('已导入操作记录，共 '+OP_HISTORY.length+' 条，并重放全部操作。');
+  try{obj=JSON.parse(text);}catch(e){alert('记录文件不是有效的 JSON：'+e.message); return false;}
+  let rec=null;
+  try{rec=normalizeRecord(obj);}catch(e){rec=null;}
+  if(!rec||!rec.state){alert('记录文件格式无效：缺少 state 或可解析的 history'); return false;}
+  applyExternalRecord(rec);
+  alert('已导入操作记录并应用全部设置'+(rec.history.length?('（含历史 '+rec.history.length+' 条）'):'（状态快照）')+'。');
+  return true;
 }
+document.getElementById('record-link').addEventListener('click',linkRecordFile);
 document.getElementById('record-export').addEventListener('click',exportRecord);
 document.getElementById('record-import').addEventListener('click',()=>{const f=document.getElementById('record-file'); if(f) f.click();});
 document.getElementById('record-file').addEventListener('change',e=>{
@@ -1566,6 +2009,9 @@ document.getElementById('record-file').addEventListener('change',e=>{
   reader.onerror=()=>{alert('读取记录文件失败'); e.target.value='';};
   reader.readAsText(file,'utf-8');
 });
+document.getElementById('filter').addEventListener('blur',flushNameFilter);
+window.addEventListener('pagehide',()=>{try{flushNameFilter();}catch(e){}});
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden'){try{flushNameFilter();}catch(e){}}});
 document.getElementById('changelog-btn').addEventListener('click',openChangelog);
 document.getElementById('clclose').addEventListener('click',closeChangelog);
 document.getElementById('clmodal').addEventListener('mousedown',e=>{if(e.target.id==='clmodal')closeChangelog();});
@@ -1585,7 +2031,9 @@ def build_html(payload: dict, record: dict | None = None) -> str:
     changelog_json = (json.dumps(CHANGELOG, ensure_ascii=False, separators=(",", ":"))
                       .replace("</", "<\\/"))
     record_json = (json.dumps(record or {}, ensure_ascii=False, separators=(",", ":"))
-                   .replace("</", "<\\/"))
+                   .replace("</", "<\\/")
+                   .replace("\u2028", "\\u2028")
+                   .replace("\u2029", "\\u2029"))
     return (HTML_TEMPLATE
             .replace("__TITLE__", html.escape(title))
             .replace("__HEX__", json.dumps(meta["color"]["HEX"], ensure_ascii=False))
@@ -1612,7 +2060,9 @@ def main() -> None:
     (out_dir / html_name).write_text(build_html(payload, record), encoding="utf-8")
     print(f"输出目录：{out_dir}")
     print(f"  HTML：{out_dir / html_name}（单文件，数据内联，双击即可打开）")
-    print(f"  操作记录：{out_dir / RECORD_FILE_NAME}（已内嵌 {len(record.get('history') or [])} 条历史）")
+    rec_state = record.get("state") or {}
+    print(f"  操作记录：{out_dir / RECORD_FILE_NAME}（已内嵌 {len(record.get('history') or [])} 条历史，"
+          f"标签 {len(rec_state.get('tags') or {})} 个，排序 {len(rec_state.get('order') or [])} 条）")
     print(f"  区间 {payload['meta']['data_start']} ~ {payload['meta']['data_end']}，"
           f"交易日 {len(payload['meta']['dates'])}，"
           f"股票 {payload['meta']['stock_count']} 只，跟踪周期 {payload['meta']['cycle_count']} 个，"
