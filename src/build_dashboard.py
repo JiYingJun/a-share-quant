@@ -20,18 +20,20 @@ from pathlib import Path
 import pandas as pd
 
 try:
-    from .build_index import PROJECT_ROOT, load_daily, locate_input
+    from .build_index import PROJECT_ROOT, limit_prices, load_daily, locate_input
+    from .master_store import read_master
     from .build_cycles import add_flag_columns
     from .kline_color import HEX, FG, BOLD, color_of
     from .kline_desc import describe
 except ImportError:
-    from build_index import PROJECT_ROOT, load_daily, locate_input
+    from build_index import PROJECT_ROOT, limit_prices, load_daily, locate_input
+    from master_store import read_master
     from build_cycles import add_flag_columns
     from kline_color import HEX, FG, BOLD, color_of
     from kline_desc import describe
 
 DEFAULT_OUTPUT_DIR = PROJECT_ROOT / "dashboard"
-DEFAULT_TRACKING_ROOT = PROJECT_ROOT / "tracking_pool"
+DEFAULT_TRACKING_ROOT = PROJECT_ROOT / "data" / "tracking_pool"
 DEFAULT_REASONS_DIR = PROJECT_ROOT / "data" / "limit_reasons"
 DEFAULT_START_DATE = "2026-12-01"
 RECORD_FILE_NAME = "操作记录.json"
@@ -471,19 +473,124 @@ CHANGELOG = [
             "以上调整会记录到操作历史与状态快照；关联记录文件时自动写回 dashboard/操作记录.json，更新数据后保持。",
         ],
     },
+    {
+        "version": "v2026.12.28.3",
+        "type": "功能优化",
+        "title": "主日线按月分区与差异写入",
+        "desc": "规则：主日线由整文件按行数分片改为 data/master/ 下按自然月分区（每月一个 parquet，单文件约 3~10MiB），一个交易日不再跨文件；日常更新只重写内容有变化的月份，历史月份不变，备份也仅覆盖变动分区，显著降低每次更新的存储改动。",
+        "steps": [
+            "无需操作；运行 python3 src/update_daily.py 时自动按月分区差异写入，并仅备份本次变动的分区。",
+            "旧的两份大分片已迁移为 28 个月份分区，无需再次迁移。",
+            "自定义 --master 指向单个 parquet 时沿用原分片模式。",
+        ],
+    },
+    {
+        "version": "v2026.12.28.4",
+        "type": "功能优化",
+        "title": "延伸范围累计联动与K线合并方案",
+        "desc": "规则：点击空白格延伸跟踪范围后，右侧累计涨跌幅按延伸后的区间复合重算并同步更新基准前收；点击股票名打开K线弹框，可选择「不合并」「全部合并」或任意连续2期及以上期段合并，并可选「补齐空档」或「仅跟踪日」，表格与K线图同步按所选方案合并，合并K线均线按合并序列重算。",
+        "steps": [
+            "点击某期起始日前或结束日后的空白格延伸范围，右侧累计涨跌幅与基准前收立即按新区间重算；「还原范围」可恢复原值。",
+            "点击股票名打开K线弹框，在顶部下拉框选择要合并的连续期段（2期及以上），或点击「合并全部」「取消合并」。",
+            "合并后在弹框内切换「补齐空档」或「仅跟踪日」：前者用日线形态补齐中间日期（无OHLC的补档日仅显示形态与涨跌幅），后者跳过空档只拼接各期跟踪日。",
+            "合并方案与延伸范围一样写入操作记录并自动写回 dashboard/操作记录.json，更新数据后保持。",
+        ],
+    },
+    {
+        "version": "v2026.12.28.5",
+        "type": "数据修复",
+        "title": "涨跌停价四舍五入修正",
+        "desc": "规则：涨跌停价统一按分四舍五入（半入）计算，修正原银行家舍入在半分钱边界造成的漏判与误判（如超声电子 2026-07-13 前收 18.05、跌停价 16.245 应为 16.25，原按 16.24 判定未归类跌停）；主日线派生列、跟踪池与看板已按新口径全量重算。",
+        "steps": [
+            "无需操作；每日更新自动按四舍五入后的涨跌停价判定。",
+            "如本地仍有旧缓存，运行 python3 src/update_daily.py --force-rebuild 可刷新跟踪池与看板。",
+        ],
+    },
+    {
+        "version": "v2026.12.28.6",
+        "type": "功能优化",
+        "title": "收盘后自动更新入口与环境修复",
+        "desc": "规则：交易日 16:00 后自动补齐截止日日线、涨停原因、跟踪池与看板；重建损坏的 .venv（Python 3.12）与 requirements.txt，新增 auto_update.bat 单次执行入口与 auto_update_watch.bat 常驻监听入口（日志 data/auto_update.log），支持缺日补抓、单实例锁与失败重试（默认 10 分钟）。",
+        "steps": [
+            "双击 auto_update.bat 可立即补跑当日收盘数据；auto_update_watch.bat 启动常驻监听，已注册到当前用户登录启动项（HKCU Run），无需管理员权限即可每日 16:00 后自动执行。",
+            "更新按 16:00 截止口径判断交易日，数据已是最新时自动跳过，不会重复下载或重建；常驻进程当日补齐后休眠到次日。",
+        ],
+    },
+    {
+        "version": "v2026.12.28.7",
+        "type": "新增功能",
+        "title": "多股K线叠加与60/120日均线",
+        "desc": "规则：主表勾选多只股票后点「叠加K线」，以跟踪范围（含手动延伸）最大的股票为基准生成统一日期轴；各股按勾选顺序分配独立颜色、同日错位绘制便于区分；均线新增 MA60/MA120，且只绘制第一只被选中个股的均线；叠加图保留悬停/点击显示每日OHLC、涨跌幅、形态与涨停原因，并支持归一化与原始价格切换。",
+        "steps": [
+            "勾选主表股票名称左侧复选框（按勾选顺序决定第一只），点击工具栏「叠加K线」；也可在K线弹框顶部下拉框继续添加或移除股票。",
+            "叠加K线以跟踪范围最大的股票决定日期跨度，各股用不同颜色描边与错位K线区分，非跟踪日显示形态标记；默认归一化（首根收盘=100）便于跨股比较，可切换原始价格。",
+            "鼠标悬停或点击叠加图任一交易日，显示当日各股开高低收、涨跌幅、成交量、形态描述与涨停原因；MA5/10/20/60/120 仅显示第一只选中个股。",
+        ],
+    },
+    {
+        "version": "v2026.12.28.8",
+        "type": "新增功能",
+        "title": "看板手动更新按钮与本地控制服务",
+        "desc": "规则：常驻更新进程（auto_update_watch.bat）启动本地 HTTP 控制服务 127.0.0.1:8766，看板头部「⟳ 更新」按钮调用该服务执行一次补数据（日线、涨停原因、跟踪池、看板），完成后自动刷新页面；自动与手动更新共用同一串行锁，避免并发写入主文件。",
+        "steps": [
+            "点击头部「⟳ 更新」：服务在线时自动开始更新并轮询进度，完成后页面自动刷新。",
+            "若提示未连接本地更新服务，双击 auto_update_watch.bat 启动（登录后已随 HKCU Run 自启）；服务未运行不影响看板离线查看。",
+        ],
+    },
+    {
+        "version": "v2026.12.28.9",
+        "type": "功能优化",
+        "title": "显示范围控制与终止日期修复",
+        "desc": "规则：起始日期与终止日期改为「显示范围」控件，仅调整表格显示的日期列与区间，不改变股票与跟踪数据；修复原两个日期输入框互相设置 min/max 导致终止日期无法选择更早日期的问题，现在两者均可在数据全范围内独立选择。",
+        "steps": [
+            "修改「显示范围」的起始或终止日期即可调整表格展示的日期窗口；若终止日期早于起始日期会自动对齐到同一天后再调整另一端。",
+            "「近30日」「本月」「月份」快捷按钮同步按显示范围计算。",
+        ],
+    },
+    {
+        "version": "v2026.12.28.10",
+        "type": "功能优化",
+        "title": "多期合并入口统一到K线弹框",
+        "desc": "规则：移除主表行内的「合并」「取消合并」按钮，多期合并与取消统一在点击股票名打开的K线弹框内操作（合并期段下拉、补齐空档/仅跟踪日、合并全部/取消合并）；主表仅保留合并状态标记与多期提示。",
+        "steps": [
+            "点击股票名打开K线弹框，在弹框顶部选择连续期段合并方案或一键合并/取消合并。",
+            "合并状态仍保存在操作记录中，表格与K线同步生效。",
+        ],
+    },
+    {
+        "version": "v2026.12.28.11",
+        "type": "功能优化",
+        "title": "界面样式美化与K线叠加加固",
+        "desc": "规则：整体美化头部、工具栏、日期范围、表格、弹框与滚动条样式；K线叠加加固：叠加数量上限 10 只保证颜色区分、单股弹框可直接下拉添加叠加股票、非法/过期合并方案自动忽略、单股K线纵轴纳入 MA60/MA120、合并「仅跟踪日」不再补形态点、悬停与点击详情补充涨停原因。",
+        "steps": [
+            "单股K线弹框顶部下拉框可选择其他股票直接进入叠加；叠加超过 10 只时仅取前 10 只并提示。",
+            "悬停或点击K线查看当日开高低收、涨跌幅、成交量、形态与涨停原因，均线仅显示第一只选中个股。",
+        ],
+    },
+    {
+        "version": "v2026.12.28.12",
+        "type": "功能优化",
+        "title": "跟踪池入池口径扩展为5天2次触板并按入池日排序",
+        "desc": "规则：跟踪池入池条件由 3 天 2 板改为 5 个交易日内至少 2 个交易日触板（盘中曾涨停或曾跌停均可，同一交易日只计 1 次）即入池；跟踪周期仍从 5 日窗口内首次触板日开始，价格基准与出池规则不变（最后涨跌停信号后保留 5 个交易日、次日剔出）；看板与跟踪汇总默认按入池日（窗口内第 2 次触板日）排序，不再按首个涨停日排序。",
+        "steps": [
+            "无需操作；每日更新与重建跟踪池时自动按 5 天 2 次触板口径计算。",
+            "表格默认按入池日排序；拖动排序后的自定义顺序仍优先于默认排序。",
+            "跟踪池与看板已按 2024-09-24 至今全部日线重新生成。",
+        ],
+    },
 ]
 DASHBOARD_VERSION = CHANGELOG[-1]["version"]
 
 
 def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description="生成独立跟踪池看板（单文件 HTML，数据内联，双击即可打开）")
-    p.add_argument("--input", type=Path, default=None, help="主日线 parquet")
+    p.add_argument("--input", type=Path, default=None, help="主日线按月分区目录")
     p.add_argument("--tracking-root", type=Path, default=DEFAULT_TRACKING_ROOT)
     p.add_argument("--reasons-dir", type=Path, default=DEFAULT_REASONS_DIR,
                    help="按日涨停原因 JSON 目录（src/fetch_limit_reasons.py 输出）")
     p.add_argument("--output-dir", type=Path, default=DEFAULT_OUTPUT_DIR)
     p.add_argument("--start-date", type=str, default=None,
-                   help="只看该日期及之后的跟踪周期与数据（默认全部，由页面起始日期控件筛选）")
+                   help="只加载该日期及之后的跟踪周期与数据（默认全部；页面显示范围控件只影响展示）")
     p.add_argument("--end-date", type=str, default=None, help="截止日期（默认数据末日）")
     p.add_argument("--stem", type=str, default="tracking_dashboard", help="输出文件名主干")
     p.add_argument("--no-name", action="store_true", help="不联网取股票名称，直接用代码")
@@ -500,12 +607,13 @@ def _num(v) -> float | None:
 
 def build_payload(args: argparse.Namespace) -> dict:
     daily_path = locate_input(args.input)
-    df = load_daily(daily_path)
-    df["date"] = pd.to_datetime(df["date"]).dt.strftime("%Y-%m-%d")
-    full = df
-    start = args.start_date or df["date"].min()
-    end = args.end_date or df["date"].max()
-    df = df[(df["date"] >= start) & (df["date"] <= end)]
+    start = args.start_date or None
+    end = args.end_date or None
+    full = load_daily(daily_path, start=start, end=end)
+    full["date"] = pd.to_datetime(full["date"]).dt.strftime("%Y-%m-%d")
+    start = start or full["date"].min()
+    end = end or full["date"].max()
+    df = full[(full["date"] >= start) & (full["date"] <= end)]
     dates = sorted(df["date"].unique())
     if not dates:
         raise RuntimeError(f"{start} 至 {end} 无日线数据")
@@ -521,14 +629,14 @@ def build_payload(args: argparse.Namespace) -> dict:
     if summary.empty:
         raise RuntimeError(f"{start} 至 {end} 没有跟踪周期，请先运行 python3 src/track_pool.py")
 
-    # 为 K 线弹框准备跟踪个股的全量日线、均线（段内按 5/10/20 日，跨数据空档不连算）
+    # 为 K 线弹框准备跟踪个股的全量日线、均线（段内按 5/10/20/60/120 日，跨数据空档不连算）
     need_codes = set(summary["code"].astype(str))
     fullk = full[full["code"].isin(need_codes)].copy()
     fullk["_dt"] = pd.to_datetime(fullk["date"])
     fullk = fullk.sort_values(["code", "date"]).reset_index(drop=True)
     fullk["_seg"] = fullk.groupby("code")["_dt"].transform(
         lambda s: s.diff().gt(pd.Timedelta(days=15)).cumsum())
-    for n in (5, 10, 20):
+    for n in (5, 10, 20, 60, 120):
         fullk[f"ma{n}"] = fullk.groupby(["code", "_seg"])["close"].transform(
             lambda s, n=n: s.rolling(n, min_periods=n).mean().round(3))
     full_by_code = {c: g.reset_index(drop=True) for c, g in fullk.groupby("code", sort=False)}
@@ -560,8 +668,8 @@ def build_payload(args: argparse.Namespace) -> dict:
         daily_src["volume_ratio"] = daily_src.groupby(["code", "_seg"])["volume"].transform(
             lambda s: s / s.shift(1).rolling(5, min_periods=1).mean())
         ratio = daily_src["limit_ratio"] if "limit_ratio" in daily_src.columns else 0.10
-        daily_src["limit_up_price"] = (daily_src["preClose"] * (1 + ratio)).round(2)
-        daily_src["limit_down_price"] = (daily_src["preClose"] * (1 - ratio)).round(2)
+        daily_src["limit_up_price"], daily_src["limit_down_price"] = limit_prices(
+            daily_src["preClose"], ratio)
         daily_src["board_streak"] = daily_src.groupby(["code", "_seg"])["close_limit_up"].transform(
             lambda s: s.groupby((~s).cumsum()).cumsum())
         daily_src["date_s"] = daily_src["date"].dt.strftime("%Y-%m-%d")
@@ -573,7 +681,7 @@ def build_payload(args: argparse.Namespace) -> dict:
     by_code_dir = args.tracking_root / "by_code"
     records: dict[str, dict] = {}
     reason_hits = 0
-    for _, s in summary.sort_values(["code", "entry_date", "pool_id"]).iterrows():
+    for _, s in summary.sort_values(["code", "pool_entry_date", "pool_id"]).iterrows():
         code = str(s["code"])
         fp = by_code_dir / str(s["file"])
         if not fp.exists():
@@ -624,10 +732,12 @@ def build_payload(args: argparse.Namespace) -> dict:
                         r.date, _num(r.open), _num(r.high), _num(r.low), _num(r.close),
                         vol, _num(getattr(r, "ma5", None)), _num(getattr(r, "ma10", None)),
                         _num(getattr(r, "ma20", None)), _num(getattr(r, "pctChg", None)),
+                        _num(getattr(r, "ma60", None)), _num(getattr(r, "ma120", None)),
                     ])
         cycle = {
             "pool_id": int(s["pool_id"]),
             "entry_date": str(s["entry_date"])[:10],
+            "pool_entry_date": str(s.get("pool_entry_date") or s["entry_date"])[:10],
             "exit_date": str(s["exit_date"])[:10],
             "last_signal_date": str(s.get("last_signal_date") or s["entry_date"])[:10],
             "entry_prev_close": _num(s.get("entry_prev_close")),
@@ -640,6 +750,53 @@ def build_payload(args: argparse.Namespace) -> dict:
             "bars": bars,
         }
         records.setdefault(code, {"code": code, "name": code, "cycles": []})["cycles"].append(cycle)
+
+    # K线弹框「智能显示60根」所需上下文日线（补齐跟踪周期两侧、未被周期K线覆盖的日期）
+    KL_WINDOW = 60
+    for code, rec in records.items():
+        g = full_by_code.get(code)
+        if g is None or g.empty:
+            continue
+        dates_g = g["date"].tolist()
+        pos = pos_by_code.get(code, {})
+        covered = set()
+        for cyc in rec["cycles"]:
+            for b in cyc.get("bars") or []:
+                covered.add(b[0])
+        need_idx = set()
+        for cyc in rec["cycles"]:
+            ei = pos.get(cyc["entry_date"])
+            xi = pos.get(cyc["exit_date"])
+            if ei is None or xi is None or xi < ei:
+                continue
+            span_len = xi - ei + 1
+            if span_len >= KL_WINDOW:
+                continue
+            extra = KL_WINDOW - span_len
+            before = min(extra // 2, ei)
+            after = min(extra - before, len(dates_g) - 1 - xi)
+            before = min(extra - after, ei)
+            s0 = max(0, ei - before)
+            e0 = min(len(dates_g) - 1, xi + after)
+            for j in range(s0, e0 + 1):
+                if dates_g[j] not in covered:
+                    need_idx.add(j)
+        if not need_idx:
+            continue
+        cols = {k: g[k].to_numpy() for k in
+                ("date", "open", "high", "low", "close", "volume",
+                 "ma5", "ma10", "ma20", "pctChg", "ma60", "ma120")}
+        ctx = []
+        for j in sorted(need_idx):
+            vol = cols["volume"][j]
+            vol = None if pd.isna(vol) else int(round(float(vol)))
+            ctx.append([
+                str(cols["date"][j]), _num(cols["open"][j]), _num(cols["high"][j]),
+                _num(cols["low"][j]), _num(cols["close"][j]), vol,
+                _num(cols["ma5"][j]), _num(cols["ma10"][j]), _num(cols["ma20"][j]),
+                _num(cols["pctChg"][j]), _num(cols["ma60"][j]), _num(cols["ma120"][j]),
+            ])
+        rec["ctx"] = ctx
 
     for code, rec in records.items():
         g = daily_groups.get(code)
@@ -685,8 +842,9 @@ def build_payload(args: argparse.Namespace) -> dict:
     if not records:
         raise RuntimeError("没有可展示的跟踪明细，请检查 tracking_pool/by_code")
 
-    # 个股按首个涨停板所在日期（最早跟踪周期的 entry_date）升序，同日按代码
-    codes = sorted(records, key=lambda c: (min(x["entry_date"] for x in records[c]["cycles"]), c))
+    # 个股按入池日（最早跟踪周期的 pool_entry_date）升序，同日按代码
+    codes = sorted(records, key=lambda c: (min(x.get("pool_entry_date") or x["entry_date"]
+                                               for x in records[c]["cycles"]), c))
     names = {} if args.no_name else fetch_names(codes)
     for code in codes:
         records[code]["name"] = names.get(code, code)
@@ -725,10 +883,11 @@ HTML_TEMPLATE = """<!DOCTYPE html>
 }
 *{box-sizing:border-box}
 body{margin:0;background:#f5f7fa;color:#22303e;
-     font-family:"PingFang SC","Microsoft YaHei",system-ui,sans-serif;font-size:var(--font-size)}
-header{position:sticky;top:0;z-index:20;background:#fff;border-bottom:1px solid var(--border);
+     font-family:"PingFang SC","Microsoft YaHei",system-ui,sans-serif;font-size:var(--font-size);
+     height:100vh;display:flex;flex-direction:column;overflow:hidden;padding-bottom:16px}
+header{position:relative;flex:0 0 auto;z-index:20;background:#fff;border-bottom:1px solid var(--border);
        padding:10px 16px 6px;display:flex;flex-wrap:wrap;align-items:center;gap:10px 14px;
-       box-shadow:0 1px 4px rgba(20,40,60,.06)}
+       box-shadow:0 1px 4px rgba(20,40,60,.06);max-width:100%;max-height:52vh;overflow-y:auto;overflow-x:hidden}
 .hscroll{position:fixed;left:0;right:0;bottom:0;z-index:30;overflow-x:auto;overflow-y:hidden;
          height:16px;background:#e8eef5;border-top:1px solid #c8d4e0}
 .hscroll::-webkit-scrollbar{height:13px}
@@ -736,8 +895,9 @@ header{position:sticky;top:0;z-index:20;background:#fff;border-bottom:1px solid 
 .hscroll::-webkit-scrollbar-thumb{background:#9fb2c6;border-radius:6px}
 .hscroll-inner{height:1px}
 header h1{font-size:17px;margin:0 8px 0 0;color:#1b2b3b}
-.meta{color:#66788a;font-size:12px}
-.toolbar{margin-left:auto;display:flex;align-items:center;gap:8px;font-size:12px}
+.meta{color:#66788a;font-size:12px;max-width:100%;min-width:0;line-height:1.45}
+.toolbar{margin-left:auto;display:flex;flex-wrap:wrap;justify-content:flex-end;align-items:center;
+         gap:8px;font-size:12px;min-width:0;max-width:100%}
 .toolbar input[type=range]{width:150px;accent-color:#3b6ea5}
 .toolbar button{border:1px solid #c6d2de;background:#fff;border-radius:4px;padding:3px 9px;
                 cursor:pointer;color:#22303e;white-space:nowrap}
@@ -745,7 +905,8 @@ header h1{font-size:17px;margin:0 8px 0 0;color:#1b2b3b}
 .toolbar input[type=search]{border:1px solid #c6d2de;border-radius:4px;padding:4px 8px;width:150px}
 #record-link{border-color:#7a97b3;color:#1b3a57;font-weight:600}
 .record-status{flex-basis:100%;color:#66788a;font-size:11px;line-height:1.4;margin:-4px 0 -2px;text-align:right}
-.date-range{display:flex;align-items:center;gap:5px;font-size:12px;white-space:nowrap}
+.date-range{display:flex;flex-wrap:wrap;align-items:center;gap:5px;font-size:12px;white-space:nowrap;
+            min-width:0;max-width:100%}
 .date-range input[type=date]{border:1px solid #c6d2de;border-radius:4px;padding:3px 5px;font-size:12px}
 .date-range button{border:1px solid #c6d2de;background:#fff;border-radius:4px;padding:3px 7px;
                    cursor:pointer;color:#22303e;white-space:nowrap}
@@ -801,6 +962,9 @@ th.col-name .th-name{display:flex;flex-direction:column;align-items:center;gap:3
 .tag-filter-btn:hover{background:#3e5872}
 .tag-filter-btn.active{background:#d98a2b;border-color:#d98a2b;color:#fff;font-weight:700}
 .name-line{display:flex;align-items:center;gap:4px;flex-wrap:wrap;font-weight:700}
+.stock-sel{width:13px;height:13px;margin:0 2px 0 0;accent-color:#2d7fd4;cursor:pointer;vertical-align:middle;flex:none}
+#sel-all{width:13px;height:13px;margin:0 4px 0 0;accent-color:#2d7fd4;cursor:pointer;vertical-align:middle}
+#koverlay-btn.active{background:#dceaf7;border-color:#7fa5c9;font-weight:700}
 .stock-name{line-height:1.25}
 .tag-btn{font-size:10px;line-height:1.2;padding:1px 5px;border-radius:8px;border:1px solid #b7c5d4;
          background:#fff;color:#6b7b8c;cursor:pointer;white-space:nowrap;font-weight:400}
@@ -890,10 +1054,27 @@ tbody tr.dragging td{opacity:.35}
 .kmodal.open{display:flex}
 .kbox{background:#fff;border-radius:8px;box-shadow:0 12px 40px rgba(10,25,40,.35);
       width:min(1080px,96vw);max-height:94vh;display:flex;flex-direction:column;overflow:hidden}
-.khead{display:flex;align-items:center;gap:10px;padding:9px 14px;border-bottom:1px solid #dde4ec}
-.khead h2{font-size:15px;margin:0;color:#1b2b3b}
+.khead{display:flex;align-items:center;gap:10px;padding:9px 14px;border-bottom:1px solid #dde4ec;flex-wrap:wrap}
+.khead h2{font-size:15px;margin:0;color:#1b2b3b;white-space:nowrap}
 .khead .kinfo{color:#66788a;font-size:12px}
-.kclose{margin-left:auto;border:1px solid #c6d2de;background:#fff;border-radius:4px;
+.ktools{margin-left:auto;display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.kstock-chip{display:inline-flex;align-items:center;gap:4px;font-size:11px;padding:2px 6px;
+  border:1px solid #c6d2de;border-radius:10px;background:#fff;cursor:pointer;color:#22303e}
+.kstock-chip:hover{background:#eef3f8}
+.kstock-chip i{display:inline-block;width:9px;height:9px;border-radius:50%}
+.kstock-chip.primary{font-weight:700;box-shadow:0 0 0 1px #7fa5c9}
+.ktools select,.ktools button{font-size:12px;border:1px solid #c6d2de;background:#fff;
+        border-radius:4px;padding:3px 7px;color:#22303e;cursor:pointer}
+.ktools select:hover,.ktools button:hover{background:#eef3f8}
+.ktools button.active{background:#dceaf7;border-color:#7fa5c9;font-weight:700}
+.kmerge{display:inline-flex;align-items:center;gap:4px;flex-wrap:wrap}
+.kmerge-label{font-size:12px;color:#66788a}
+.kmerge-item{display:inline-flex;align-items:center;gap:3px;font-size:12px;padding:2px 8px;
+        border:1px solid #c6d2de;border-radius:10px;background:#fff;cursor:pointer;color:#22303e;user-select:none}
+.kmerge-item:hover{background:#eef3f8}
+.kmerge-item.checked{background:#dceaf7;border-color:#7fa5c9;font-weight:700}
+.kmerge-item input{margin:0;cursor:pointer}
+.kclose{margin-left:0;border:1px solid #c6d2de;background:#fff;border-radius:4px;
         width:28px;height:26px;cursor:pointer;font-size:14px;line-height:1;color:#22303e}
 .kclose:hover{background:#eef3f8}
 .klegend{display:flex;gap:14px;flex-wrap:wrap;padding:6px 14px 0;font-size:11px;color:#4c5d6e}
@@ -903,22 +1084,198 @@ tbody tr.dragging td{opacity:.35}
 #khover{position:fixed;display:none;pointer-events:none;background:rgba(255,255,255,.97);
         border:1px solid #c4d1de;border-radius:5px;padding:7px 9px;font-size:11px;
         line-height:1.55;box-shadow:0 4px 14px rgba(20,40,60,.18);z-index:90}
+
+/* ===== 主题美化（不改动功能结构，仅覆盖视觉样式） ===== */
+:root{
+  --brand:#1f5c99; --brand-2:#2f7fc1; --brand-dark:#223a52;
+  --accent:#e08a1e; --surface-2:#f3f7fb; --line:#dde5ee;
+}
+body{
+  background:linear-gradient(180deg,#e9f0f8 0,#f6f8fb 240px,#f3f6fa 100%);
+  color:#1f2d3d;
+  -webkit-font-smoothing:antialiased;
+}
+header{
+  background:linear-gradient(180deg,#ffffff 0%,#f8fbfe 100%);
+  border-bottom:1px solid var(--line);
+  box-shadow:0 2px 12px rgba(20,40,60,.08);
+  padding:11px 18px 8px;
+  gap:8px 10px;
+}
+header h1{
+  font-size:19px;font-weight:800;letter-spacing:1.5px;color:#16344f;
+  position:relative;padding-left:15px;margin-right:4px;
+}
+header h1::before{
+  content:"";position:absolute;left:0;top:50%;width:5px;height:20px;
+  transform:translateY(-50%);border-radius:3px;
+  background:linear-gradient(180deg,#e9a13a,#c9492f);
+}
+.meta{
+  background:var(--surface-2);border:1px solid #e2eaf3;border-radius:999px;
+  padding:2px 10px;color:#66788a;font-size:11.5px;line-height:1.7;
+}
+.toolbar{margin-left:auto;display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:12px}
+.toolbar button,.date-range button,.changelog-btn,.refresh-btn{
+  border:1px solid #cfdbe8;background:#fff;border-radius:999px;padding:4px 11px;
+  cursor:pointer;color:#2a445e;font-size:12px;line-height:1.4;white-space:nowrap;
+  transition:background .15s,border-color .15s,box-shadow .15s,color .15s;
+}
+.toolbar button:hover,.date-range button:hover,.changelog-btn:hover,.refresh-btn:hover{
+  background:#eaf3fb;border-color:#9dbcd9;color:#153c5e;
+  box-shadow:0 1px 4px rgba(30,70,110,.12);
+}
+.toolbar input[type=search]{
+  border:1px solid #cfdbe8;border-radius:999px;padding:5px 12px;width:168px;
+  background:#fff;outline:none;transition:border-color .15s,box-shadow .15s;
+}
+.toolbar input[type=search]:focus,.date-range input[type=date]:focus{
+  border-color:#5c93c8;box-shadow:0 0 0 3px rgba(63,130,196,.15);
+}
+.toolbar input[type=range]{width:132px;accent-color:var(--brand-2);vertical-align:middle}
+.date-range{
+  display:flex;align-items:center;gap:5px;font-size:12px;white-space:nowrap;
+  background:var(--surface-2);border:1px solid #dfe8f1;border-radius:999px;
+  padding:3px 9px;color:#3f556c;
+}
+.date-range input[type=date]{
+  border:1px solid #cfdbe8;border-radius:7px;padding:2px 6px;font-size:11.5px;
+  background:#fff;color:#26394c;
+}
+.dr-sep{color:#9bafc2}
+.refresh-btn{
+  background:linear-gradient(180deg,#2f7fc1,#23639a);border-color:#1f5a8d;
+  color:#fff!important;font-weight:700;box-shadow:0 1px 5px rgba(31,90,145,.28);
+}
+.refresh-btn:hover{background:linear-gradient(180deg,#3a8bd0,#286ca6);color:#fff;border-color:#1f5a8d}
+.refresh-btn.loading{opacity:.82;cursor:progress}
+.changelog-btn{background:#f7fafd}
+.changelog-btn .cl-ver{color:#7b8b9c;font-size:11px;font-variant-numeric:tabular-nums}
+.record-status{color:#7b8b9c}
+#record-link{border-color:#7a97b3;color:#1b3a57;font-weight:600;background:#f2f8fe}
+#koverlay-btn{background:#eef8f2;border-color:#8cc4a4;color:#19623f;font-weight:600}
+#koverlay-btn.active{background:#1d7a4f;border-color:#1d7a4f;color:#fff}
+#koverlay-btn:hover{border-color:#5fa77a;background:#e2f4e9}
+#koverlay-btn.active:hover{background:#186a44;color:#fff}
+.wrap{flex:1 1 auto;min-height:0;overflow:auto;max-height:none;padding:0 0 34px;background:#f5f7fa}
+.wrap::-webkit-scrollbar,.hscroll::-webkit-scrollbar,.clbody::-webkit-scrollbar{height:12px;width:12px}
+.wrap::-webkit-scrollbar-track,.hscroll::-webkit-scrollbar-track,.clbody::-webkit-scrollbar-track{background:#e8eef5}
+.wrap::-webkit-scrollbar-thumb,.hscroll::-webkit-scrollbar-thumb,.clbody::-webkit-scrollbar-thumb{
+  background:#a7b9cc;border-radius:8px;border:2px solid #e8eef5;
+}
+.wrap::-webkit-scrollbar-thumb:hover,.hscroll::-webkit-scrollbar-thumb:hover{background:#8aa1b8}
+table{border-radius:10px;margin:10px 0 0 12px;box-shadow:0 4px 18px rgba(20,45,75,.10);background:#fff}
+thead th{
+  background:linear-gradient(180deg,#2b4763,#223a52);color:#eef4fb;
+  height:46px;font-size:11.5px;letter-spacing:.2px;border-color:#3b5976;
+}
+th.col-date small{color:#b9cde0;font-size:10px}
+th.col-date.is-entry{background:linear-gradient(180deg,#3a6d9c,#2f5d88)}
+tbody tr{height:34px}
+tbody td.col-name{
+  background:linear-gradient(90deg,#f8fbfe,#eef4fa);
+  border-right:1px solid #c3d2e1;padding-left:9px;
+}
+tbody tr.desc-row:hover td.col-name.clickable{background:linear-gradient(90deg,#e8f2fb,#e2eefa)}
+tbody td.col-total{
+  background:linear-gradient(270deg,#fbfdff,#f2f7fc);
+  border-left:1px solid #c3d2e1;
+}
+tbody td.cell{transition:filter .1s}
+tbody tr.desc-row:hover td.cell:not(.blank){filter:brightness(.985)}
+td.blank{background:#fbfdff!important}
+.stock-name{line-height:1.3;color:#16344f}
+.merged-flag{
+  font-size:10px;line-height:1.2;padding:1px 6px;border-radius:8px;
+  background:#d98a2b;color:#fff;font-weight:600;white-space:nowrap;
+}
+.merge-hint{
+  font-size:10px;line-height:1.2;padding:1px 5px;border-radius:8px;
+  border:1px dashed #9bb4cc;background:#f2f8fe;color:#4a6d8f;font-weight:400;white-space:nowrap;
+}
+#tip{border-radius:10px;border-color:#c9d8e8;box-shadow:0 8px 24px rgba(15,35,60,.2);padding:10px 12px}
+.tagpop{border-radius:10px;border-color:#c9d8e8;box-shadow:0 10px 28px rgba(15,35,60,.22)}
+.hscroll{background:#e3ebf4;border-top:1px solid #cbd8e5}
+.hscroll::-webkit-scrollbar-track{background:#e3ebf4}
+#clmodal,.kmodal{background:rgba(15,30,48,.5);backdrop-filter:blur(3px)}
+.clbox,.kbox{
+  border-radius:14px;box-shadow:0 18px 50px rgba(8,22,40,.45);border:1px solid #d7e2ee;
+}
+.clhead{padding:12px 16px;background:linear-gradient(180deg,#f8fbfe,#eef4fa);border-bottom:1px solid #dbe5ef}
+.clhead h2{font-size:16px;font-weight:800;color:#17344f}
+.clclose,.kclose{border-radius:8px;border-color:#cfdbe8}
+.clclose:hover,.kclose:hover{background:#eaf3fb;border-color:#9dbcd9}
+.khead{
+  padding:12px 16px;gap:8px 10px;flex-wrap:wrap;
+  background:linear-gradient(180deg,#f8fbfe,#eef4fa);border-bottom:1px solid #dbe5ef;
+}
+.khead h2{font-size:16px;font-weight:800;color:#17344f}
+.ktools select,.ktools button{
+  border-radius:999px;padding:4px 10px;border-color:#c9d8e7;color:#28445e;font-size:12px;
+}
+.ktools select:hover,.ktools button:hover{background:#eaf3fb;border-color:#9dbcd9}
+.ktools button.active{background:#1d6aa8;border-color:#1d6aa8;color:#fff;font-weight:700}
+.kmerge-item{border-radius:999px;border-color:#c9d8e7;color:#28445e;padding:3px 9px}
+.kmerge-item:hover{background:#eaf3fb;border-color:#9dbcd9}
+.kmerge-item.checked{background:#1d6aa8;border-color:#1d6aa8;color:#fff;font-weight:700}
+.klegend{padding:8px 16px 0;color:#4d6075;gap:8px 14px;font-size:11px}
+.kbody{padding:6px 12px 12px}
+#kcanvas{background:#fff;border:1px solid #e4ecf5;border-radius:10px}
+#khover{
+  border-radius:10px;border-color:#c9d8e8;box-shadow:0 8px 26px rgba(15,35,60,.22);
+  padding:9px 12px;font-size:11.5px;line-height:1.6;max-width:520px;
+}
+.ktip-note{font-size:11px;color:#8a6a3a}
+.ktip-reason{color:#9a4d00;font-weight:600}
+.kstock-chip{border-radius:999px;border-color:#cbd9e7;background:#fff;padding:2px 8px}
+.kstock-chip:hover{background:#eaf3fb;border-color:#9dbcd9}
+.kstock-chip.primary{box-shadow:0 0 0 1.5px #7fa5c9;background:#f3f9ff}
+#kstock-bar{margin-left:0;padding:6px 16px 0;gap:6px}
+#kstock-bar select{
+  font-size:12px;border:1px solid #cfdbe8;border-radius:999px;padding:3px 9px;
+  background:#fff;color:#28445e;cursor:pointer;max-width:220px;
+}
+#toast{
+  position:fixed;left:50%;bottom:34px;transform:translate(-50%,14px);z-index:120;
+  max-width:82vw;background:rgba(22,40,60,.94);color:#f2f7fc;font-size:12.5px;
+  padding:9px 18px;border-radius:999px;box-shadow:0 8px 24px rgba(10,25,40,.3);
+  opacity:0;pointer-events:none;transition:opacity .2s,transform .2s;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+#toast.show{opacity:1;transform:translate(-50%,0)}
+#upd-progress{
+  position:fixed;left:50%;bottom:82px;transform:translate(-50%,14px);z-index:130;
+  width:min(430px,86vw);background:rgba(18,36,55,.96);color:#f2f7fc;
+  padding:12px 16px 11px;border-radius:14px;box-shadow:0 10px 30px rgba(10,25,40,.35);
+  opacity:0;pointer-events:none;transition:opacity .2s,transform .2s;
+}
+#upd-progress.show{opacity:1;transform:translate(-50%,0)}
+.upd-head{display:flex;justify-content:space-between;align-items:center;gap:10px;
+  font-size:12.5px;font-weight:700;margin-bottom:7px}
+#upd-stage{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#upd-pct{font-variant-numeric:tabular-nums;color:#9fd0ff;flex:none}
+.upd-track{height:8px;border-radius:999px;background:rgba(255,255,255,.16);overflow:hidden}
+#upd-fill{height:100%;width:0;border-radius:999px;
+  background:linear-gradient(90deg,#3a96e0,#6fd0a0);transition:width .4s ease}
+#upd-msg{margin-top:6px;font-size:11.5px;color:#cfe0f0;white-space:nowrap;
+  overflow:hidden;text-overflow:ellipsis}
 </style>
 </head>
 <body>
 <header>
   <h1>龙图腾</h1>
+  <button id="refresh-btn" class="refresh-btn" title="手动更新：调用本地更新服务补齐日线/涨停原因/跟踪池/看板，完成后自动刷新">⟳ 更新</button>
   <button id="changelog-btn" class="changelog-btn" title="查看更新日志">更新日志 <span class="cl-ver" id="cl-ver"></span></button>
   <div class="meta" id="meta"></div>
   <div class="meta" id="cutoff-meta"></div>
   <div class="toolbar">
-    <div class="date-range">起始日期
-      <input type="date" id="start-date">
-      终止日期
-      <input type="date" id="end-date">
-      <button data-range="30" title="从最新可见交易日往前共30个交易日">近30日</button>
-      <button data-range="month" title="最新可见交易日所在月份的第一天">本月</button>
-      <button id="month-btn" title="选择月份，起始日期跳转到该月首日">月份 ▾</button>
+    <div class="date-range" title="仅调整表格显示的日期范围，不改变股票与跟踪数据">显示范围
+      <input type="date" id="start-date" title="显示范围的起始日期">
+      <span class="dr-sep">~</span>
+      <input type="date" id="end-date" title="显示范围的终止日期">
+      <button data-range="30" title="从显示终止日往前共30个交易日">近30日</button>
+      <button data-range="month" title="显示终止日所在月份的第一天">本月</button>
+      <button id="month-btn" title="选择月份，显示起始跳到该月首日">月份 ▾</button>
     </div>
     <input type="search" id="filter" placeholder="筛选名称/代码">
     <label>列缩放 <input type="range" id="zoom" min="70" max="220" step="5" value="100">
@@ -926,6 +1283,7 @@ tbody tr.dragging td{opacity:.35}
     <button id="zoom-out" title="缩小">−</button>
     <button id="zoom-in" title="放大">＋</button>
     <button id="zoom-reset">重置</button>
+    <button id="koverlay-btn" title="按勾选顺序叠加所选股票的K线（第一只为均线基准）">叠加K线 (0)</button>
     <button id="order-reset" title="清除自定义排序，恢复按起始日期排序">重置排序</button>
     <button id="record-link" title="关联 dashboard/操作记录.json，之后每次操作自动写回该文件（需 Chrome/Edge）">关联记录文件</button>
     <button id="record-export" title="下载操作记录.json，可用于备份或放到 dashboard/ 目录">导出记录</button>
@@ -937,6 +1295,12 @@ tbody tr.dragging td{opacity:.35}
 <div class="wrap" id="wrap"><div id="msg">加载数据中…</div></div>
 <div class="hscroll" id="hscroll" title="日期横向滚动"><div class="hscroll-inner" id="hscroll-inner"></div></div>
 <div id="tip"></div>
+<div id="toast"></div>
+<div id="upd-progress" role="status" aria-live="polite">
+  <div class="upd-head"><span id="upd-stage">正在更新…</span><span id="upd-pct">0%</span></div>
+  <div class="upd-track"><div id="upd-fill"></div></div>
+  <div id="upd-msg">正在连接本地更新服务…</div>
+</div>
 <div id="kdrop"></div>
 <div id="kdrag"></div>
 <div id="tagfilter-pop" class="tagpop"></div>
@@ -947,9 +1311,11 @@ tbody tr.dragging td{opacity:.35}
     <div class="khead">
       <h2 id="ktitle"></h2>
       <div class="kinfo" id="kinfo"></div>
+      <div class="ktools" id="ktools"></div>
       <button class="kclose" id="kclose" title="关闭 (Esc)">✕</button>
     </div>
     <div class="klegend" id="klegend"></div>
+    <div class="ktools" id="kstock-bar" style="margin-left:0;padding:5px 14px 0"></div>
     <div class="kbody"><canvas id="kcanvas"></canvas><div id="khover"></div></div>
   </div>
 </div>
@@ -971,7 +1337,7 @@ const RECORD_FS_DB='longtutu_record_fs_v1';
 const RECORD_HISTORY_LIMIT=300;
 const RECORD_DEFAULT_DESC='龙图腾看板操作记录：保存排序、标签、自定义标签、标签筛选、搜索词、起止日期、多期合并、延伸范围与缩放等当前状态及最近操作历史；关联记录文件后由看板自动写回，也可导出/导入；生成/更新看板时自动读取。';
 let OP_HISTORY=[], REPLAYING=false;
-let MERGED=[], RANGE_EXT={};
+let MERGED=[], RANGE_EXT={}, MERGE_PLANS={};
 let CURRENT_RECORD=null, FILE_HANDLE=null, FILE_PERMISSION='none';
 let FILE_SAVE_TIMER=null, LAST_SAVE_ISO=null, LAST_FILE_SAVE_ISO=null;
 const WD=['日','一','二','三','四','五','六'];
@@ -1013,8 +1379,8 @@ function normalizeStringList(arr){
   return Array.isArray(arr)?arr.filter(x=>typeof x==='string'):[];
 }
 function defaultState(){
-  return {order:[],tags:{},custom_tags:[],tag_filter:[],name_filter:'',start_date:null,end_date:null,
-          merged:[],range_ext:{},zoom:100};
+  return {order:[],tags:{},custom_tags:[],tag_filter:[],name_filter:'',start_date:null,end_date:null,data_end:null,
+          merged:[],merge_plans:{},range_ext:{},zoom:100,selected_stocks:[]};
 }
 function normalizeRangeExt(v){
   const out={};
@@ -1026,6 +1392,18 @@ function normalizeRangeExt(v){
     if(typeof item.start==='string'&&item.start) rec.start=item.start;
     if(typeof item.end==='string'&&item.end) rec.end=item.end;
     if(rec.start||rec.end) out[k]=rec;
+  });
+  return out;
+}
+function normalizeMergePlans(v){
+  const out={};
+  if(!v||typeof v!=='object'||Array.isArray(v)) return out;
+  Object.keys(v).forEach(code=>{
+    const p=v[code];
+    if(!p||typeof p!=='object'||Array.isArray(p)||!Array.isArray(p.ids)) return;
+    const ids=Array.from(new Set(p.ids.filter(x=>Number.isInteger(x)&&x>0))).sort((a,b)=>a-b);
+    if(ids.length<2) return;
+    out[code]={ids, gap:(p.gap==='skip'?'skip':'fill')};
   });
   return out;
 }
@@ -1044,11 +1422,14 @@ function normalizeState(s){
   out.name_filter=typeof s.name_filter==='string'?s.name_filter:'';
   out.start_date=(typeof s.start_date==='string'&&s.start_date)?s.start_date:null;
   out.end_date=(typeof s.end_date==='string'&&s.end_date)?s.end_date:null;
+  out.data_end=(typeof s.data_end==='string'&&s.data_end)?s.data_end:null;
   out.merged=[];
   if(Array.isArray(s.merged)){
     s.merged.forEach(c=>{if(typeof c==='string'&&c&&!out.merged.includes(c)) out.merged.push(c);});
   }
+  out.merge_plans=normalizeMergePlans(s.merge_plans);
   out.range_ext=normalizeRangeExt(s.range_ext);
+  out.selected_stocks=normalizeStringList(s.selected_stocks);
   const z=Number(s.zoom);
   out.zoom=(Number.isFinite(z)&&z>0)?Math.max(70,Math.min(220,Math.round(z/5)*5)):100;
   return out;
@@ -1071,7 +1452,8 @@ function meaningfulState(s){
   const de=!!(s.end_date&&s.end_date!==defaultEndDate());
   return !!(s.order.length||Object.keys(s.tags).length||s.custom_tags.length||
     s.tag_filter.length||s.name_filter||Number(s.zoom)!==100||sd||de||
-    s.merged.length||Object.keys(s.range_ext||{}).length);
+    s.merged.length||Object.keys(s.range_ext||{}).length||
+    (s.selected_stocks&&s.selected_stocks.length));
 }
 function collectState(){
   const inp=document.getElementById('filter');
@@ -1086,8 +1468,11 @@ function collectState(){
     name_filter:inp?(inp.value||''):'',
     start_date:sd?sd.value:null,
     end_date:ed?ed.value:null,
+    data_end:(DATA&&DATA.meta&&DATA.meta.data_end)||null,
     merged:MERGED.slice(),
+    merge_plans:MERGE_PLANS,
     range_ext:RANGE_EXT,
+    selected_stocks:SELECTED.slice(),
     zoom:zm?Number(zm.value):100
   });
 }
@@ -1103,17 +1488,27 @@ function applyState(raw){
   CUSTOM_TAGS=s.custom_tags.slice();
   TAG_FILTER=s.tag_filter.slice();
   MERGED=s.merged.slice();
+  MERGE_PLANS=normalizeMergePlans(s.merge_plans);
   RANGE_EXT=normalizeRangeExt(s.range_ext);
+  SELECTED=s.selected_stocks.filter(c=>DATA&&DATA.stocks.some(x=>x.code===c));
+  syncOverlayBtn();
   const inp=document.getElementById('filter'); if(inp) inp.value=s.name_filter;
   const sd=document.getElementById('start-date'); if(sd) sd.value=s.start_date||defaultStartDate()||'';
-  const ed=document.getElementById('end-date'); if(ed) ed.value=s.end_date||defaultEndDate()||'';
+  let endVal=s.end_date||defaultEndDate()||'';
+  // 看板数据已更新（data_end 变新）时，显示范围自动扩展到最新日期
+  const curEnd=DATA&&DATA.meta&&DATA.meta.data_end;
+  if(s.end_date&&s.data_end&&curEnd&&s.data_end<curEnd){
+    endVal=defaultEndDate()||curEnd;
+  }
+  const ed=document.getElementById('end-date'); if(ed) ed.value=endVal;
   if(sd&&ed&&sd.value&&ed.value&&sd.value>ed.value) ed.value=sd.value;
   setZoom(s.zoom);
   saveLegacyState();
 }
 function resetStateFromDefaults(){
   CUSTOM_ORDER=[]; TAGS={}; CUSTOM_TAGS=[]; TAG_FILTER=[];
-  MERGED=[]; RANGE_EXT={};
+  MERGED=[]; MERGE_PLANS={}; RANGE_EXT={}; SELECTED=[];
+  syncOverlayBtn();
   const inp=document.getElementById('filter'); if(inp) inp.value='';
   const sd=document.getElementById('start-date');
   if(DATA&&sd){const ds=DATA.meta.dates; sd.value=ds[Math.max(0,ds.length-30)];}
@@ -1155,8 +1550,15 @@ function applyOp(op){
     }
     case 'merge_set':
       if(typeof op.code==='string'&&op.code){
-        if(op.merged){if(!MERGED.includes(op.code)) MERGED.push(op.code);}
-        else MERGED=MERGED.filter(x=>x!==op.code);
+        if(op.merged){if(!MERGED.includes(op.code)) MERGED.push(op.code); delete MERGE_PLANS[op.code];}
+        else {MERGED=MERGED.filter(x=>x!==op.code); delete MERGE_PLANS[op.code];}
+      }
+      break;
+    case 'merge_plan_set':
+      if(typeof op.code==='string'&&op.code){
+        MERGED=MERGED.filter(x=>x!==op.code);
+        const pn=normalizeMergePlans({[op.code]:op.plan||{}});
+        if(pn[op.code]) MERGE_PLANS[op.code]=pn[op.code]; else delete MERGE_PLANS[op.code];
       }
       break;
     case 'range_ext_set':
@@ -1164,6 +1566,12 @@ function applyOp(op){
         const rn=normalizeRangeExt({[op.key]:op.range||{}});
         if(rn[op.key]) RANGE_EXT[op.key]=rn[op.key]; else delete RANGE_EXT[op.key];
       }
+      break;
+    case 'stock_select_set':
+      if(Array.isArray(op.codes)) SELECTED=normalizeStringList(op.codes);
+      break;
+    case 'overlay_kline_open':
+      if(Array.isArray(op.codes)) SELECTED=normalizeStringList(op.codes);
       break;
     case 'range_reset':
       if(typeof op.key==='string') delete RANGE_EXT[op.key];
@@ -1451,8 +1859,7 @@ function initOperationHistory(){
 
 function syncHScroll(){
   const wrap=document.getElementById('wrap'), hs=document.getElementById('hscroll');
-  const t=wrap.querySelector('table');
-  document.getElementById('hscroll-inner').style.width=(t?t.scrollWidth:0)+'px';
+  document.getElementById('hscroll-inner').style.width=wrap.scrollWidth+'px';
   if(hs.scrollLeft!==wrap.scrollLeft) hs.scrollLeft=wrap.scrollLeft;
 }
 
@@ -1495,11 +1902,13 @@ function constrainDates(changed){
   if(e<first) e=first;
   if(e>last) e=last;
   if(s>e){
-    if(changed==='start') e=s; else s=e;
+    if(changed==='start') e=s;
+    else s=e;
   }
   sd.value=s; ed.value=e;
-  sd.min=first; sd.max=e;
-  ed.min=s; ed.max=last;
+  // 起止日期只限制在数据范围内，互不锁定，避免终止日期无法选择更早日期
+  sd.min=first; sd.max=last;
+  ed.min=first; ed.max=last;
 }
 function cycleEffRange(s,c){
   const key=cycleKey(s,c);
@@ -1508,6 +1917,82 @@ function cycleEffRange(s,c){
   if(ext.start&&ext.start<start) start=ext.start;
   if(ext.end&&ext.end>end) end=ext.end;
   return {key,start,end,ext,hasExt:!!(ext.start||ext.end)};
+}
+function mergeInfo(s){
+  if(!s||s.cycles.length<2) return null;
+  const validIds=new Set(s.cycles.map(c=>c.pool_id));
+  const clean=p=>{
+    if(!p||!Array.isArray(p.ids)) return null;
+    const ids=p.ids.filter(i=>validIds.has(i)).sort((a,b)=>a-b);
+    return ids.length>=2?{ids,gap:p.gap==='skip'?'skip':'fill'}:null;
+  };
+  if(MERGE_PLANS[s.code]){
+    const plan=clean(MERGE_PLANS[s.code]);
+    if(plan) return plan;
+  }
+  if(MERGED.includes(s.code)) return {ids:s.cycles.map(c=>c.pool_id).sort((a,b)=>a-b),gap:'fill'};
+  return null;
+}
+function pctOfDate(s,d,dayMap){
+  const cell=dayMap&&dayMap[d];
+  if(cell&&cell.pct!==null&&cell.pct!==undefined&&!Number.isNaN(Number(cell.pct))) return Number(cell.pct);
+  const arr=s.daily&&s.daily[d];
+  if(arr&&arr[1]!==null&&arr[1]!==undefined&&!Number.isNaN(Number(arr[1]))) return Number(arr[1]);
+  return null;
+}
+function compoundPct(s,start,end,dayMap){
+  if(!DATA||!start||!end) return null;
+  let f=1, seen=0;
+  DATA.meta.dates.forEach(d=>{
+    if(d<start||d>end) return;
+    const p=pctOfDate(s,d,dayMap);
+    if(p!==null){f*=1+p/100;seen++;}
+  });
+  return seen?(f-1)*100:null;
+}
+function effectiveTotal(s,c,eff,dayMap){
+  if(!eff||!eff.hasExt) return c.final_cum_pct;
+  return compoundPct(s,eff.start,eff.end,dayMap||c.days);
+}
+function baseCloseFor(s,eff,dayMap,c){
+  const dates=DATA.meta.dates, idx=dates.indexOf(eff.start);
+  const baseDate=idx>0?dates[idx-1]:null;
+  const bc=c.entry_prev_close;
+  if(!baseDate||bc===null||bc===undefined) return bc;
+  const bar=(c.bars||[]).find(b=>b[0]===baseDate);
+  if(bar&&bar[4]!==null&&bar[4]!==undefined) return Math.round(bar[4]*100)/100;
+  let f=1;
+  if(eff.start<c.entry_date){
+    dates.forEach(d=>{if(d>baseDate&&d<c.entry_date){
+      const p=pctOfDate(s,d,dayMap); if(p!==null) f*=1+p/100;
+    }});
+    return Math.round(bc/f*100)/100;
+  }
+  dates.forEach(d=>{if(d>=c.entry_date&&d<=baseDate){
+    const p=pctOfDate(s,d,dayMap); if(p!==null) f*=1+p/100;
+  }});
+  return Math.round(bc*f*100)/100;
+}
+function setMergePlan(code,ids,gap){
+  if(!DATA||!code) return;
+  const s=DATA.stocks.find(x=>x.code===code); if(!s) return;
+  const pn=normalizeMergePlans({[code]:{ids:ids||[],gap:gap||'fill'}});
+  MERGED=MERGED.filter(x=>x!==code);
+  if(pn[code]) MERGE_PLANS[code]=pn[code]; else delete MERGE_PLANS[code];
+  hideTip();
+  pushOp({type:'merge_plan_set', code, plan:pn[code]||null});
+  render();
+  if(KSTATE&&KSTATE.s.code===code){
+    if(KSTATE.mode==='overlay') openKlineOverlay(KSTATE.stocks.map(x=>x.code),KSTATE.yMode);
+    else openKline(code,KSTATE.poolId);
+  }
+}
+function setMergeGap(code,gap){
+  if(!DATA||!code) return;
+  const s=DATA.stocks.find(x=>x.code===code); if(!s) return;
+  const info=mergeInfo(s);
+  if(!info) return;
+  setMergePlan(code,info.ids,gap);
 }
 function dailyCell(s,d){
   const arr=s.daily&&s.daily[d];
@@ -1548,6 +2033,21 @@ function emitCells(cells,kind,s,dates){
   return html;
 }
 
+function syncOverlayBtn(){
+  const b=document.getElementById('koverlay-btn');
+  if(b){b.textContent='叠加K线 ('+SELECTED.length+')'; b.classList.toggle('active',SELECTED.length>0);}
+}
+function toggleStockSelection(code,checked){
+  SELECTED=SELECTED.filter(c=>c!==code);
+  if(checked) SELECTED.push(code);
+  syncOverlayBtn(); pushOp({type:'stock_select_set',codes:SELECTED.slice()});
+}
+function selCheckbox(s){
+  const on=SELECTED.includes(s.code);
+  return '<input type="checkbox" class="stock-sel" data-sel-code="'+esc(s.code)+'"'+
+    (on?' checked':'')+' title="勾选参与多股K线叠加（按勾选顺序，第一只的均线会显示）">';
+}
+
 function render(){
   const wrap=document.getElementById('wrap');
   if(!DATA) return;
@@ -1568,19 +2068,23 @@ function render(){
       const cycleTag=TAGS[key]||'';
       // 未选择标签筛选时自动隐藏「跟风」；选择后按 OR 规则匹配所选标签
       if(!tfPass(cycleTag)) return;
-      inc.push({s,c,key,cycleTag,entry_date:c.entry_date,pool_id:c.pool_id});
+      inc.push({s,c,key,cycleTag,entry_date:c.entry_date,sort_date:c.pool_entry_date||c.entry_date,pool_id:c.pool_id});
     });
     if(!inc.length) return;
-    if(s.cycles.length>1 && MERGED.includes(s.code)){
-      const rep=inc.slice().sort((a,b)=>a.c.entry_date.localeCompare(b.c.entry_date)||
+    const plan=mergeInfo(s);
+    const picked=plan?inc.filter(it=>plan.ids.includes(it.c.pool_id)):[];
+    if(picked.length>1){
+      const rep=picked.slice().sort((a,b)=>a.c.entry_date.localeCompare(b.c.entry_date)||
         (a.c.pool_id-b.c.pool_id))[0];
-      rows.push({kind:'merged',s,items:inc,key:rep.key,entry_date:rep.c.entry_date,pool_id:rep.c.pool_id});
-    }else{
-      inc.forEach(it=>rows.push(Object.assign({kind:'cycle'},it)));
+      rows.push({kind:'merged',s,items:picked,plan,key:rep.key,
+                 entry_date:rep.c.entry_date,sort_date:rep.c.pool_entry_date||rep.c.entry_date,pool_id:rep.c.pool_id});
     }
+    inc.forEach(it=>{
+      if(!picked.some(x=>x.key===it.key)) rows.push(Object.assign({kind:'cycle'},it));
+    });
   });
   const rank={}; CUSTOM_ORDER.forEach((k,i)=>{rank[k]=i;});
-  const defSort=(a,b)=>a.entry_date.localeCompare(b.entry_date) ||
+  const defSort=(a,b)=>(a.sort_date||a.entry_date).localeCompare(b.sort_date||b.entry_date) ||
     a.s.code.localeCompare(b.s.code) || (a.pool_id-b.pool_id);
   rows.sort((a,b)=>{
     const ra=rank[a.key], rb=rank[b.key];
@@ -1590,7 +2094,12 @@ function render(){
     return defSort(a,b);
   });
   const tfLabel='标签筛选'+(TAG_FILTER.length?'('+TAG_FILTER.length+')':'')+' ▾';
-  const head=['<table><thead><tr><th class="col-name"><div class="th-name"><span>股票名称 / 代码</span><button id="tag-filter-btn" class="tag-filter-btn'+(TAG_FILTER.length?' active':'')+'" title="按标签筛选（可多选）">'+tfLabel+'</button></div></th>'];
+  const shownCodes=Array.from(new Set(rows.map(r=>r.s.code)));
+  const allShownSel=shownCodes.length>0&&shownCodes.every(c=>SELECTED.includes(c));
+  const head=['<table><thead><tr><th class="col-name"><div class="th-name">'+
+    '<div style="display:flex;align-items:center;justify-content:center"><input type="checkbox" id="sel-all"'+
+    ' title="全选/取消当前筛选出的股票（用于叠加K线）"'+(allShownSel?' checked':'')+'><span>股票名称 / 代码</span></div>'+
+    '<button id="tag-filter-btn" class="tag-filter-btn'+(TAG_FILTER.length?' active':'')+'" title="按标签筛选（可多选）">'+tfLabel+'</button></div></th>'];
   dates.forEach(d=>{
     const dt=new Date(d+'T00:00:00');
     head.push('<th class="col-date">'+d+'<small>周'+WD[dt.getDay()]+'</small></th>');
@@ -1603,7 +2112,7 @@ function render(){
   rows.forEach(row=>{
     const s=row.s;
     if(row.kind==='merged'){
-      const items=row.items;
+      const items=row.items, plan=row.plan;
       const effs=items.map(it=>({it,eff:cycleEffRange(s,it.c)}));
       let spanStart=effs[0].eff.start, spanEnd=effs[0].eff.end;
       effs.forEach(x=>{
@@ -1624,7 +2133,7 @@ function render(){
       const cells=dates.map(d=>{
         let cell=dayMap[d];
         let mark=markMap[d]||'';
-        if(!cell && d>=spanStart && d<=spanEnd) cell=dailyCell(s,d);
+        if(!cell && d>=spanStart && d<=spanEnd && plan.gap!=='skip') cell=dailyCell(s,d);
         if(!cell){
           let ext=null;
           if(s.daily&&s.daily[d]){
@@ -1648,15 +2157,23 @@ function render(){
       body.push('<tr class="desc-row" data-key="'+esc(row.key)+'" data-xstart="'+esc(leftKey)+
         '" data-xend="'+esc(rightKey)+'"><td class="col-name clickable" rowspan="2" title="点击查看第'+
         row.pool_id+'期K线，按住上下拖动调整顺序" data-code="'+esc(s.code)+'" data-pool="'+row.pool_id+'">'+
-        '<span class="name-line"><span class="stock-name">'+esc(s.name)+'</span>'+
-        '<button class="merge-btn on" data-merge-code="'+esc(s.code)+'" title="取消合并，恢复各期分开显示">取消合并</button></span>'+
+        '<span class="name-line">'+selCheckbox(s)+'<span class="stock-name">'+esc(s.name)+'</span>'+
+        '<span class="merged-flag" title="已合并；点击股票名可在K线弹框中调整或取消合并">合并</span></span>'+
         '<div class="merged-cycle-tags">'+tagBtns+resetBtns+'</div>'+
-        '<small>'+esc(s.code)+' · 合并 '+items.length+' 期（第'+ids.join('、')+'期）</small></td>');
+        '<small>'+esc(s.code)+' · 合并 '+items.length+' 期（第'+ids.join('、')+'期'+
+        (plan.gap==='skip'?' · 仅跟踪日':'')+'）</small></td>');
       body.push(emitCells(cells,'desc',s,dates));
-      const totalLines=items.map(it=>'第'+it.c.pool_id+'期 '+esc(it.c.entry_date)+'→'+esc(it.c.exit_date)+
-        ' '+fmt(it.c.final_cum_pct)).join('<br>');
-      body.push('<td class="col-total" rowspan="2"><span class="total-meta">合并区间 '+esc(spanStart)+' → '+
-        esc(spanEnd)+'<br>'+totalLines+'</span></td></tr>');
+      const mergedTotal=compoundPct(s,spanStart,spanEnd,dayMap);
+      const totalLines=items.map(it=>{
+        const eff=cycleEffRange(s,it.c);
+        return '第'+it.c.pool_id+'期 '+esc(eff.start)+'→'+esc(eff.end)+
+          ' '+fmt(effectiveTotal(s,it.c,eff,dayMap));
+      }).join('<br>');
+      body.push('<td class="col-total" rowspan="2"><span class="total-pct" style="color:'+
+        (mergedTotal===null?'#888':(mergedTotal>=0?'#9c3029':'#2f6a1c'))+'">'+
+        fmt(mergedTotal)+'</span><span class="total-meta">合并区间 '+esc(spanStart)+' → '+
+        esc(spanEnd)+'（'+(plan.gap==='skip'?'仅跟踪日':'补齐空档')+'）<br>'+
+        totalLines+'</span></td></tr>');
       body.push('<tr class="pct-row" data-key="'+esc(row.key)+'" data-xstart="'+esc(leftKey)+
         '" data-xend="'+esc(rightKey)+'">');
       body.push(emitCells(cells,'pct',s,dates));
@@ -1666,14 +2183,13 @@ function render(){
     // 每个跟踪周期独立占两行（形态描述行 + 涨跌幅行）
     const {c,key,cycleTag}=row;
     const eff=cycleEffRange(s,c);
-    const total=c.final_cum_pct;
+    const total=effectiveTotal(s,c,eff,c.days);
     const periodTag=s.cycles.length>1?' · 第'+c.pool_id+'期':'';
     const tagCls='tag-btn'+(cycleTag?' has-tag '+tagClass(cycleTag):'');
     const tagBtn='<button class="'+tagCls+'" data-code="'+esc(s.code)+'" data-pool="'+c.pool_id+
       '" title="设置标签（当前：'+(cycleTag?esc(cycleTag):'未设置')+'）">'+
       esc(cycleTag||'标签')+'</button>';
-    const mergeBtn=s.cycles.length>1?'<button class="merge-btn" data-merge-code="'+esc(s.code)+
-      '" title="合并该股多期显示，中间空档按日线补齐">合并</button>':'';
+    const mergeHint=s.cycles.length>1?'<span class="merge-hint" title="多期合并请点击股票名打开K线弹框操作">多期</span>':'';
     const resetBtn=eff.hasExt?'<span class="range-reset" data-reset-key="'+esc(key)+
       '" title="恢复该期原始起止范围">还原范围</span>':'';
     const cells=dates.map(d=>{
@@ -1690,14 +2206,15 @@ function render(){
       }
       return {cell,mark,ext:null};
     });
-    body.push('<tr class="desc-row" data-key="'+esc(key)+'"><td class="col-name clickable" rowspan="2" title="点击查看该跟踪期K线，按住上下拖动调整顺序" data-code="'+esc(s.code)+'" data-pool="'+c.pool_id+'"><span class="name-line"><span class="stock-name">'+esc(s.name)+'</span>'+tagBtn+mergeBtn+'</span>'+
+    body.push('<tr class="desc-row" data-key="'+esc(key)+'"><td class="col-name clickable" rowspan="2" title="点击查看该跟踪期K线，按住上下拖动调整顺序" data-code="'+esc(s.code)+'" data-pool="'+c.pool_id+'"><span class="name-line">'+selCheckbox(s)+'<span class="stock-name">'+esc(s.name)+'</span>'+tagBtn+mergeHint+'</span>'+
       '<small>'+esc(s.code)+periodTag+resetBtn+'</small></td>');
     body.push(emitCells(cells,'desc',s,dates));
     body.push('<td class="col-total" rowspan="2"><span class="total-pct" style="color:'+
       (total===null||total===undefined?'#888':(total>=0?'#9c3029':'#2f6a1c'))+'">'+
-      fmt(total)+'</span><span class="total-meta">'+esc(c.entry_date)+' → '+esc(c.exit_date)+
-      (eff.hasExt?'<br>延伸至 '+esc(eff.start)+' → '+esc(eff.end):'')+
-      '<br>基准前收 '+esc(c.entry_prev_close)+'</span></td></tr>');
+      fmt(total)+'</span><span class="total-meta">'+esc(eff.start)+' → '+esc(eff.end)+
+      (eff.hasExt?'<br>已延伸范围 · 累计按新区间重算':'')+
+      '<br>基准前收 '+esc(eff.hasExt?baseCloseFor(s,eff,c.days,c):c.entry_prev_close)+
+      '</span></td></tr>');
     body.push('<tr class="pct-row" data-key="'+esc(key)+'">');
     body.push(emitCells(cells,'pct',s,dates));
     body.push('</tr>');
@@ -1706,6 +2223,8 @@ function render(){
   wrap.innerHTML=head.join('')+body.join('')+'</tbody></table>';
   wrap.scrollTop=st; wrap.scrollLeft=sl;
   syncHScroll();
+  RENDERED_RANGE={start:document.getElementById('start-date').value,
+                  end:document.getElementById('end-date').value};
 }
 
 function hideTip(){document.getElementById('tip').style.display='none';}
@@ -1729,7 +2248,14 @@ function showTip(ev){
 }
 
 let KSTATE=null;
-const MA_COLORS={5:'#e09a2b',10:'#357fb8',20:'#9b59b6'};
+let SELECTED=[];
+let RENDERED_RANGE={start:null,end:null};
+const MA_COLORS={5:'#e09a2b',10:'#357fb8',20:'#9b59b6',60:'#199e77',120:'#d1495b'};
+const MA_SPECS=[[5,6],[10,7],[20,8],[60,10],[120,11]];
+const KLINE_WINDOW=60;
+const STOCK_COLORS=['#d94f3d','#2d7fd4','#2f9e5a','#8a54c7','#e08a1e',
+                    '#00a0a8','#c94d91','#6b7f1e','#3d5a9c','#b85c38'];
+const stockColor=i=>STOCK_COLORS[i%STOCK_COLORS.length];
 const K_NAMES={o:'一字涨停',y:'涨停',b:'曾涨停',u:'跌停',w:'曾跌停',p:'阳线',g:'阴线',h:'停牌'};
 
 function fmtNum(v,digits){
@@ -1745,28 +2271,337 @@ function klineGeom(canvas,n){
   const volTop=priceBot+gap, volBot=H-padB;
   return {W,H,padL,padR,padT,padB,volH,gap,plotW,priceTop,priceBot,volTop,volBot,slot:plotW/Math.max(1,n)};
 }
+function recomputeMergedMA(bars){
+  let seg=0, prev=null;
+  bars.forEach(b=>{
+    const dt=new Date(b[0]+'T00:00:00').getTime();
+    if(prev!==null&&(dt-prev)>15*86400000) seg++;
+    prev=dt; b._seg=seg;
+  });
+  MA_SPECS.forEach(([n,idx])=>{
+    let win=[], curSeg=-1;
+    bars.forEach(b=>{
+      if(b._seg!==curSeg){win=[];curSeg=b._seg;}
+      if(b[4]!==null&&b[4]!==undefined&&!Number.isNaN(b[4])) win.push(b[4]);
+      if(win.length>n) win.shift();
+      b[idx]=(win.length===n)?win.reduce((a,v)=>a+v,0)/n:null;
+    });
+  });
+}
+function stockBarMap(s){
+  const map={};
+  (s.ctx||[]).forEach(b=>{map[b[0]]=b;});
+  (s.cycles||[]).forEach(cy=>{
+    (cy.bars||[]).forEach(b=>{
+      const prev=map[b[0]];
+      if(!prev||((prev[1]===null||prev[1]===undefined)&&b[1]!==null&&b[1]!==undefined))
+        map[b[0]]=b.slice();
+    });
+  });
+  return map;
+}
+function stockDayMap(s){
+  const dm={};
+  Object.keys(s.daily||{}).forEach(d=>{const cell=dailyCell(s,d); if(cell) dm[d]=cell;});
+  (s.cycles||[]).forEach(cy=>{
+    Object.keys(cy.days||{}).forEach(d=>{dm[d]=cy.days[d];});
+  });
+  return dm;
+}
+function smartKlineWindow(bars, marks, target){
+  target=target||KLINE_WINDOW;
+  if(bars.length<=target) return bars;
+  const idx={};
+  bars.forEach((b,i)=>{idx[b[0]]=i;});
+  const req=marks.map(m=>idx[m.date]).filter(i=>i!==undefined);
+  if(!req.length) return bars.slice(-target);
+  const rs=Math.min.apply(null,req), re=Math.max.apply(null,req);
+  if(re-rs+1>=target) return bars.slice(rs,re+1);
+  const extra=target-(re-rs+1);
+  let before=Math.floor(extra/2), after=extra-before;
+  let start=rs-before, end=re+after;
+  if(start<0){end+=-start; start=0;}
+  if(end>bars.length-1){start-=end-(bars.length-1); end=bars.length-1;}
+  if(start<0) start=0;
+  return bars.slice(start,end+1);
+}
+function marksInBars(marks,bars){
+  const seen={};
+  bars.forEach(b=>{seen[b[0]]=1;});
+  return marks.filter(m=>seen[m.date]);
+}
+function buildKlineState(s,poolId){
+  const c=s.cycles.find(x=>x.pool_id===poolId)||s.cycles[0];
+  const info=mergeInfo(s);
+  const active=info&&info.ids.includes(c.pool_id)?info:null;
+  let bars, dayMap, marks, title, infoText, trackingCount=0;
+  if(active){
+    const cycles=s.cycles.filter(x=>active.ids.includes(x.pool_id))
+      .sort((a,b)=>a.entry_date.localeCompare(b.entry_date)||(a.pool_id-b.pool_id));
+    const barMap={}; const selDayMap={}; marks=[];
+    let fillCount=0;
+    cycles.forEach((cy,idx)=>{
+      (cy.bars||[]).forEach(b=>{
+        const prev=barMap[b[0]];
+        if(!prev||((prev[1]===null||prev[1]===undefined)&&b[1]!==null&&b[1]!==undefined))
+          barMap[b[0]]=b.slice();
+      });
+      Object.keys(cy.days).forEach(d=>{selDayMap[d]=cy.days[d];});
+      marks.push({date:cy.entry_date,color:'#d98a2b',label:'入池'+idx});
+      marks.push({date:cy.exit_date,color:'#5b8dbd',label:'出池'+idx});
+    });
+    let spanStart=cycles[0].entry_date, spanEnd=cycles[0].exit_date;
+    cycles.forEach(cy=>{
+      const eff=cycleEffRange(s,cy);
+      if(eff.start<spanStart) spanStart=eff.start;
+      if(eff.end>spanEnd) spanEnd=eff.end;
+    });
+    if(active.gap==='fill'){
+      DATA.meta.dates.forEach(d=>{
+        if(d<spanStart||d>spanEnd||barMap[d]) return;
+        const arr=s.daily&&s.daily[d];
+        if(!arr) return;
+        barMap[d]=[d,null,null,null,null,null,null,null,null,arr[1],null,null];
+        selDayMap[d]={desc:arr[0]||'',pct:arr[1],color:arr[2]||'n',reason:arr[3]||undefined,gap:true};
+        fillCount++;
+      });
+    }
+    const mergedBars=Object.keys(barMap).sort().map(k=>barMap[k]);
+    recomputeMergedMA(mergedBars);
+    trackingCount=mergedBars.length;
+    const fullMap=stockBarMap(s);
+    const cand={};
+    Object.keys(fullMap).forEach(d=>{if(d<spanStart||d>spanEnd) cand[d]=fullMap[d];});
+    mergedBars.forEach(b=>{cand[b[0]]=b;});
+    const allBars=Object.keys(cand).sort().map(k=>cand[k]);
+    const total=compoundPct(s,spanStart,spanEnd,selDayMap);
+    dayMap=stockDayMap(s);
+    bars=smartKlineWindow(allBars,marks,KLINE_WINDOW);
+    marks=marksInBars(marks,bars);
+    title=s.name+'（'+s.code+'） · 合并K线（第'+active.ids.join('、')+'期）';
+    infoText='合并区间 '+spanStart+' → '+spanEnd+' · 累计涨跌 '+fmt(total)+
+      ' · '+(active.gap==='skip'?'仅跟踪日':'补齐空档')+
+      ' · 共 '+trackingCount+' 根'+(fillCount?'（含补档 '+fillCount+' 根）':'')+
+      ' · 智能窗口 '+bars.length+' 根';
+  }else{
+    const bmap=stockBarMap(s);
+    const all=Object.keys(bmap).sort().map(k=>bmap[k]);
+    trackingCount=(c.bars||[]).length;
+    dayMap=stockDayMap(s);
+    const eff=cycleEffRange(s,c);
+    marks=[{date:c.entry_date,color:'#d98a2b',label:'入池'},
+           {date:c.exit_date,color:'#5b8dbd',label:'出池'}];
+    bars=smartKlineWindow(all,marks,KLINE_WINDOW);
+    marks=marksInBars(marks,bars);
+    title=s.name+'（'+s.code+'） · 第'+c.pool_id+'期 K线';
+    infoText='跟踪期 '+eff.start+' → '+eff.end+
+      (eff.hasExt?'（含手动延伸，K线为原跟踪期）':'')+
+      ' · 区间涨跌 '+fmt(effectiveTotal(s,c,eff,c.days))+
+      ' · 基准前收 '+c.entry_prev_close+
+      ' · 共 '+trackingCount+' 根（含起始日前一交易日）'+
+      ' · 智能窗口 '+bars.length+' 根';
+  }
+  return {mode:'single',s,stocks:[s],poolId:c.pool_id,bars,dayMap,marks,title,infoText,
+          merged:!!active,plan:active||null,hover:-1,yMode:'price'};
+}
+
+function stockSpan(s){
+  const dates=DATA.meta.dates||[];
+  let start=null,end=null;
+  (s.cycles||[]).forEach(c=>{
+    const eff=cycleEffRange(s,c);
+    if(start===null||eff.start<start) start=eff.start;
+    if(end===null||eff.end>end) end=eff.end;
+  });
+  if(start===null) return {start:'',end:'',count:0};
+  const ds=dates.filter(d=>d>=start&&d<=end);
+  return {start,end,count:ds.length};
+}
+function overlaySeries(s,axisDates){
+  const info=mergeInfo(s);
+  const barMap={}, dayMap={};
+  const active=info?info:null;
+  if(active){
+    const cycles=s.cycles.filter(x=>active.ids.includes(x.pool_id))
+      .sort((a,b)=>a.entry_date.localeCompare(b.entry_date)||(a.pool_id-b.pool_id));
+    cycles.forEach(cy=>{
+      (cy.bars||[]).forEach(b=>{
+        const prev=barMap[b[0]];
+        if(!prev||((prev[1]===null||prev[1]===undefined)&&b[1]!==null&&b[1]!==undefined))
+          barMap[b[0]]=b.slice();
+      });
+      Object.keys(cy.days).forEach(d=>{dayMap[d]=cy.days[d];});
+    });
+    if(active.gap==='fill'){
+      let spanStart=cycles[0].entry_date, spanEnd=cycles[0].exit_date;
+      cycles.forEach(cy=>{
+        const eff=cycleEffRange(s,cy);
+        if(eff.start<spanStart) spanStart=eff.start;
+        if(eff.end>spanEnd) spanEnd=eff.end;
+      });
+      axisDates.forEach(d=>{
+        if(d<spanStart||d>spanEnd||barMap[d]) return;
+        const arr=s.daily&&s.daily[d];
+        if(!arr) return;
+        barMap[d]=[d,null,null,null,null,null,null,null,null,arr[1],null,null];
+        dayMap[d]={desc:arr[0]||'',pct:arr[1],color:arr[2]||'n',reason:arr[3]||undefined,gap:true};
+      });
+    }
+  }else{
+    (s.cycles||[]).forEach(cy=>{
+      (cy.bars||[]).forEach(b=>{
+        const prev=barMap[b[0]];
+        if(!prev||((prev[1]===null||prev[1]===undefined)&&b[1]!==null&&b[1]!==undefined))
+          barMap[b[0]]=b.slice();
+      });
+      Object.keys(cy.days).forEach(d=>{dayMap[d]=cy.days[d];});
+    });
+  }
+  // 日期轴上的非跟踪日补形态标记（无 OHLC，保留日线详情），使各股在基准跨度内均可辨识；
+  // 合并方案选择「仅跟踪日」时，其合并区间内不再补形态标记
+  const skipDates=new Set();
+  if(active&&active.gap==='skip'){
+    let spanStart=null, spanEnd=null;
+    (s.cycles||[]).filter(x=>active.ids.includes(x.pool_id)).forEach(cy=>{
+      if(spanStart===null||cy.entry_date<spanStart) spanStart=cy.entry_date;
+      if(spanEnd===null||cy.exit_date>spanEnd) spanEnd=cy.exit_date;
+    });
+    axisDates.forEach(d=>{
+      if(spanStart!==null&&d>=spanStart&&d<=spanEnd) skipDates.add(d);
+    });
+  }
+  axisDates.forEach(d=>{
+    if(barMap[d]||skipDates.has(d)) return;
+    const arr=s.daily&&s.daily[d];
+    if(!arr) return;
+    barMap[d]=[d,null,null,null,null,null,null,null,null,arr[1],null,null];
+    if(!dayMap[d]) dayMap[d]={desc:arr[0]||'',pct:arr[1],color:arr[2]||'n',reason:arr[3]||undefined,gap:true};
+  });
+  const marks=[];
+  (s.cycles||[]).forEach(cy=>{
+    marks.push({date:cy.entry_date,color:'#d98a2b',label:'入池'+cy.pool_id});
+    marks.push({date:cy.exit_date,color:'#5b8dbd',label:'出池'+cy.pool_id});
+  });
+  return {s,barMap,dayMap,marks,mergeActive:!!active,plan:active};
+}
+function buildOverlayState(codes){
+  const requested=(codes||[]).map(c=>DATA.stocks.find(x=>x.code===c)).filter(Boolean);
+  const list=requested.slice(0,STOCK_COLORS.length);
+  if(!list.length) return null;
+  const spans=list.map(s=>stockSpan(s));
+  let baseIdx=0;
+  for(let i=1;i<list.length;i++){
+    const a=spans[i], b=spans[baseIdx];
+    const aDays=Date.parse(a.end)-Date.parse(a.start), bDays=Date.parse(b.end)-Date.parse(b.start);
+    if(a.count>b.count || (a.count===b.count && aDays>bDays)) baseIdx=i;
+  }
+  const base=spans[baseIdx];
+  const allDates=DATA.meta.dates||[];
+  const axisDates=allDates.filter(d=>d>=base.start&&d<=base.end);
+  const series=list.map((s,i)=>Object.assign({color:stockColor(i),index:i},overlaySeries(s,axisDates)));
+  const baseName=list[baseIdx].name+'（'+list[baseIdx].code+'）';
+  const title='多股K线叠加 · '+list.map(s=>s.name).join(' / ');
+  let infoText='基准：'+baseName+'（跟踪范围最大 '+base.start+' → '+base.end+
+    '，共 '+axisDates.length+' 个交易日） · 均线仅显示第一只 '+
+    list[0].name+' · 悬停或点击显示日线详情';
+  const truncated=requested.length>list.length;
+  if(truncated) infoText+=' · 已选 '+requested.length+' 只，仅叠加前 '+list.length+' 只（颜色可区分上限）';
+  return {mode:'overlay',stocks:list,series,baseIdx,axisDates,bars:axisDates,
+          s:list[0],dayMap:series[0].dayMap,marks:series[0].marks,
+          title,infoText,merged:false,plan:null,hover:-1,yMode:'norm',truncated};
+}
+function renderKlineLegend(){
+  const el=document.getElementById('klegend'); if(!el||!KSTATE) return;
+  let h=Object.keys(K_NAMES).map(k=>'<span><span style="display:inline-block;width:10px;height:9px;'+
+      'border:1px solid '+FG[k]+';border-radius:2px;vertical-align:middle;margin-right:4px;background:'+
+      HEX[k]+'"></span>'+K_NAMES[k]+'</span>').join('');
+  MA_SPECS.forEach(([n])=>{h+='<span><i style="background:'+MA_COLORS[n]+'"></i>MA'+n+'</span>';});
+  h+='<span><i style="background:#d98a2b"></i>入池日</span>'+
+    '<span><i style="background:#5b8dbd"></i>出池日</span>'+
+    '<span>成交量：红涨绿跌</span>';
+  if(KSTATE.mode==='overlay'){
+    h+='<span>均线仅第一只：'+esc(KSTATE.stocks[0].name)+'</span>'+
+      '<span>不同颜色描边 + 同日错位K线区分各股</span>'+
+      '<span>悬停或点击显示日线详情</span>';
+  }else{
+    h+=(KSTATE.merged?'<span>合并K线均线按合并序列重算，补档日仅含形态与涨跌幅</span>':'');
+  }
+  el.innerHTML=h;
+}
+function renderKlineStockBar(){
+  const el=document.getElementById('kstock-bar'); if(!el) return;
+  if(!KSTATE||!DATA){el.innerHTML='';return;}
+  const multi=KSTATE.stocks.length>1;
+  let h=KSTATE.stocks.map((s,i)=>'<span class="kstock-chip'+(i===0?' primary':'')+
+    '" data-remove-code="'+esc(s.code)+'" title="'+(i===0?'第一只（均线基准）；':'')+
+    (multi?'点击移除该股':'点击股票名上方菜单可添加叠加股票')+'">'+
+    '<i style="background:'+stockColor(i)+'"></i>'+
+    esc(s.name)+' ('+esc(s.code)+')'+(multi?' ✕':'')+'</span>').join('');
+  if(KSTATE.stocks.length<STOCK_COLORS.length){
+    h+='<select id="kstock-add" title="添加股票到叠加图（按添加顺序排在其后）">'+
+      '<option value="">'+(KSTATE.mode==='single'?'＋ 叠加其他股票...':'＋ 添加股票...')+'</option>'+
+      DATA.stocks.filter(s=>!KSTATE.stocks.some(x=>x.code===s.code))
+        .map(s=>'<option value="'+esc(s.code)+'">'+esc(s.name)+' ('+esc(s.code)+')</option>').join('')+
+      '</select>';
+  }else{
+    h+='<span class="ktip-note">已达 '+STOCK_COLORS.length+' 只上限（保证颜色可区分）</span>';
+  }
+  el.innerHTML=h;
+}
+function renderKlineTools(){
+  const el=document.getElementById('ktools'); if(!el) return;
+  if(!KSTATE){el.innerHTML='';return;}
+  let h='';
+  if(KSTATE.mode==='overlay'){
+    h+='<button id="kymode" class="'+(KSTATE.yMode==='norm'?'active':'')+
+      '" title="切换归一化（各股首根收盘=100）与原始价格">'+
+      (KSTATE.yMode==='norm'?'归一化(首日=100)':'原始价格')+'</button>';
+  }
+  const s=KSTATE.stocks[0];
+  if(s.cycles.length<2){el.innerHTML=h;return;}
+  const info=mergeInfo(s);
+  const selected=info?info.ids:[];
+  const sorted=s.cycles.slice().sort((a,b)=>a.entry_date.localeCompare(b.entry_date)||
+    (a.pool_id-b.pool_id));
+  h+='<span class="kmerge" title="第一只股票的周期合并：勾选2期及以上即合并显示">'+
+    '<span class="kmerge-label">合并</span>';
+  sorted.forEach(c=>{
+    const on=selected.includes(c.pool_id);
+    h+='<label class="kmerge-item'+(on?' checked':'')+'" title="第'+c.pool_id+'期 '+
+      esc(c.entry_date)+' ~ '+esc(c.exit_date)+'"><input type="checkbox" class="kmerge-chk" data-pool="'+
+      c.pool_id+'"'+(on?' checked':'')+'>第'+c.pool_id+'期</label>';
+  });
+  h+='</span>';
+  if(info){
+    h+='<select id="kmerge-gap" title="第一只股票合并时空档的处理方式">'+
+      '<option value="fill"'+(info.gap==='fill'?' selected':'')+'>补齐空档</option>'+
+      '<option value="skip"'+(info.gap==='skip'?' selected':'')+'>仅跟踪日</option></select>';
+  }
+  h+='<button id="kmerge-toggle" class="'+(info?'active':'')+
+    '" title="一键合并/取消合并第一只股票的全部周期">'+(info?'取消合并':'合并全部')+'</button>';
+  el.innerHTML=h;
+}
 function openKline(code,poolId){
   if(!DATA) return;
   const s=DATA.stocks.find(x=>x.code===code);
-  const c=s&&s.cycles.find(x=>x.pool_id===poolId);
-  if(!s||!c) return;
-  KSTATE={s,c,hover:-1};
-  const eff=cycleEffRange(s,c);
-  document.getElementById('ktitle').textContent=s.name+'（'+s.code+'） · 第'+c.pool_id+'期 K线';
-  document.getElementById('kinfo').textContent='跟踪期 '+eff.start+' → '+eff.end+
-    (eff.hasExt?'（含手动延伸，K线为原跟踪期）':'')+
-    ' · 区间涨跌 '+fmt(c.final_cum_pct)+' · 基准前收 '+c.entry_prev_close+
-    ' · 共 '+(c.bars||[]).length+' 根（含起始日前一交易日）';
-  document.getElementById('klegend').innerHTML=
-    Object.keys(K_NAMES).map(k=>'<span><span style="display:inline-block;width:10px;height:9px;'+
-      'border:1px solid '+FG[k]+';border-radius:2px;vertical-align:middle;margin-right:4px;background:'+
-      HEX[k]+'"></span>'+K_NAMES[k]+'</span>').join('')+
-    '<span><i style="background:'+MA_COLORS[5]+'"></i>MA5</span>'+
-    '<span><i style="background:'+MA_COLORS[10]+'"></i>MA10</span>'+
-    '<span><i style="background:'+MA_COLORS[20]+'"></i>MA20</span>'+
-    '<span><i style="background:#d98a2b"></i>入池日</span>'+
-    '<span><i style="background:#5b8dbd"></i>出池日</span>'+
-    '<span>成交量：红涨绿跌</span>';
+  if(!s) return;
+  KSTATE=buildKlineState(s,poolId);
+  document.getElementById('ktitle').textContent=KSTATE.title;
+  document.getElementById('kinfo').textContent=KSTATE.infoText;
+  renderKlineLegend(); renderKlineStockBar(); renderKlineTools();
+  document.getElementById('kmodal').classList.add('open');
+  hideKTip();
+  requestAnimationFrame(drawKline);
+}
+function openKlineOverlay(codes,yMode){
+  if(!DATA) return;
+  KSTATE=buildOverlayState(codes);
+  if(!KSTATE){showToast('没有可叠加的有效股票',3000); return;}
+  if(yMode) KSTATE.yMode=yMode;
+  if(KSTATE.truncated) showToast('最多叠加 '+STOCK_COLORS.length+' 只（颜色可区分上限），已取前 '+STOCK_COLORS.length+' 只',4200);
+  document.getElementById('ktitle').textContent=KSTATE.title;
+  document.getElementById('kinfo').textContent=KSTATE.infoText;
+  renderKlineLegend(); renderKlineStockBar(); renderKlineTools();
   document.getElementById('kmodal').classList.add('open');
   hideKTip();
   requestAnimationFrame(drawKline);
@@ -1777,7 +2612,8 @@ function closeKline(){
 }
 function drawKline(){
   if(!KSTATE) return;
-  const c=KSTATE.c, bars=c.bars||[];
+  if(KSTATE.mode==='overlay'){drawKlineOverlay();return;}
+  const bars=KSTATE.bars, dayMap=KSTATE.dayMap;
   const canvas=document.getElementById('kcanvas');
   const g=klineGeom(canvas,bars.length);
   const dpr=window.devicePixelRatio||1;
@@ -1789,8 +2625,10 @@ function drawKline(){
     ctx.fillStyle='#888'; ctx.font='13px sans-serif'; ctx.fillText('暂无K线数据',g.padL,g.H/2); return;
   }
   let lo=Infinity, hi=-Infinity, vmax=0;
+  const yIdx=[2,3,...MA_SPECS.map(([,i])=>i)];
   bars.forEach(b=>{
-    [b[2],b[3],b[6],b[7],b[8]].forEach(v=>{
+    yIdx.forEach(idx=>{
+      const v=b[idx];
       if(v!==null&&v!==undefined&&!Number.isNaN(v)){lo=Math.min(lo,v);hi=Math.max(hi,v);}});
     if(b[5]) vmax=Math.max(vmax,b[5]);
   });
@@ -1812,13 +2650,15 @@ function drawKline(){
   ctx.fillText(vmax?('量 '+(vmax/10000).toFixed(1)+'万'):'量 --', g.padL-6, g.volTop+8);
   ctx.strokeStyle='#e6ecf2';
   ctx.beginPath(); ctx.moveTo(g.padL,g.volTop); ctx.lineTo(g.W-g.padR,g.volTop); ctx.stroke();
-  const step=Math.max(1, Math.ceil(bars.length/8));
+  const maxTicks=Math.max(3, Math.floor(g.plotW/66));
+  const step=Math.max(1, Math.ceil(bars.length/maxTicks));
   const lastIdx=bars.length-1;
   ctx.textAlign='center'; ctx.fillStyle='#7b8b9c'; ctx.textBaseline='top';
+  ctx.font='10px sans-serif';
   bars.forEach((b,i)=>{
     if(i===lastIdx || (i%step===0 && lastIdx-i>=Math.max(2,Math.floor(step*0.6)))){
-      const tx=Math.min(Math.max(px(i), g.padL+18), g.W-g.padR-18);
-      ctx.fillText(b[0], tx, g.volBot+6);
+      const tx=Math.min(Math.max(px(i), g.padL+26), g.W-g.padR-26);
+      ctx.fillText(step>=20?b[0].slice(0,7):b[0], tx, g.volBot+6);
     }
   });
   bars.forEach((b,i)=>{
@@ -1832,7 +2672,7 @@ function drawKline(){
   bars.forEach((b,i)=>{
     const o=b[1],h=b[2],l=b[3],cl=b[4];
     if([o,h,l,cl].some(x=>x===null||x===undefined||Number.isNaN(x))) return;
-    const cell=c.days[b[0]];
+    const cell=dayMap[b[0]];
     const code=(cell&&cell.color&&cell.color!=='n')?cell.color:(cl>=o?'p':'g');
     const bg=HEX[code]||'#FFFFFF', fg=FG[code]||'#333333';
     const x=px(i);
@@ -1846,7 +2686,7 @@ function drawKline(){
       ctx.strokeRect(x-cw/2+0.5, top+0.5, Math.max(1,cw-1), Math.max(1,hgt-1));
     }
   });
-  [[5,6],[10,7],[20,8]].forEach(([n,idx])=>{
+  MA_SPECS.forEach(([n,idx])=>{
     ctx.strokeStyle=MA_COLORS[n]; ctx.lineWidth=1.4; ctx.beginPath();
     let started=false;
     bars.forEach((b,i)=>{
@@ -1856,9 +2696,13 @@ function drawKline(){
     });
     if(started) ctx.stroke();
   });
-  if(bars[0][0]!==c.entry_date){
+  let firstMark=null;
+  KSTATE.marks.forEach(m=>{if(!firstMark||m.date<firstMark) firstMark=m.date;});
+  const firstMarkIdx=firstMark?bars.findIndex(b=>b[0]===firstMark):-1;
+  if(firstMarkIdx>0){
+    const pv=px(firstMarkIdx-1);
     ctx.save(); ctx.strokeStyle='#b8c5d3'; ctx.setLineDash([2,3]); ctx.lineWidth=1;
-    ctx.beginPath(); ctx.moveTo(px(0),g.priceTop); ctx.lineTo(px(0),g.volBot); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(pv,g.priceTop); ctx.lineTo(pv,g.volBot); ctx.stroke();
     ctx.restore();
   }
   const mark=(date,color,label)=>{
@@ -1870,8 +2714,7 @@ function drawKline(){
     ctx.fillStyle=color; ctx.font='bold 10px sans-serif'; ctx.textAlign='center'; ctx.textBaseline='top';
     ctx.fillText(label, Math.min(Math.max(x, g.padL+12), g.W-g.padR-12), g.priceTop+1);
   };
-  mark(c.entry_date,'#d98a2b','入池');
-  mark(c.exit_date,'#5b8dbd','出池');
+  KSTATE.marks.forEach(m=>mark(m.date,m.color,m.label));
   if(KSTATE.hover>=0 && KSTATE.hover<bars.length){
     const x=px(KSTATE.hover);
     ctx.save(); ctx.strokeStyle='rgba(60,80,100,.55)'; ctx.setLineDash([3,3]); ctx.lineWidth=1;
@@ -1879,25 +2722,229 @@ function drawKline(){
     ctx.restore();
   }
 }
+function drawKlineOverlay(){
+  const canvas=document.getElementById('kcanvas');
+  const S=KSTATE.series, dates=KSTATE.axisDates, n=S.length;
+  const g=klineGeom(canvas,dates.length);
+  const dpr=window.devicePixelRatio||1;
+  canvas.width=Math.round(g.W*dpr); canvas.height=Math.round(g.H*dpr);
+  const ctx=canvas.getContext('2d');
+  ctx.setTransform(dpr,0,0,dpr,0,0);
+  ctx.clearRect(0,0,g.W,g.H);
+  if(!dates.length||!n){
+    ctx.fillStyle='#888'; ctx.font='13px sans-serif'; ctx.fillText('暂无K线数据',g.padL,g.H/2); return;
+  }
+  const norm=KSTATE.yMode==='norm';
+  const meta=S.map(sr=>{
+    let base=null, vmax=0;
+    dates.forEach(d=>{
+      const b=sr.barMap[d];
+      if(!b) return;
+      if(base===null&&b[4]!==null&&b[4]!==undefined) base=b[4];
+      if(b[5]) vmax=Math.max(vmax,b[5]);
+    });
+    return {base:base||1, vmax:vmax||1};
+  });
+  let vmaxAll=0;
+  S.forEach((sr,si)=>{vmaxAll=Math.max(vmaxAll,meta[si].vmax);});
+  vmaxAll=vmaxAll||1;
+  const val=(si,v)=>(v===null||v===undefined||Number.isNaN(v))?null:(norm?v/meta[si].base*100:v);
+  const vfrac=(si,v)=>v?Math.min(1,norm?v/meta[si].vmax:v/vmaxAll):0;
+  let lo=Infinity, hi=-Infinity;
+  S.forEach((sr,si)=>{
+    dates.forEach(d=>{
+      const b=sr.barMap[d]; if(!b) return;
+      [b[2],b[3],b[4],...MA_SPECS.map(([,idx])=>b[idx])].forEach(v=>{
+        const sv=val(si,v);
+        if(sv!==null){lo=Math.min(lo,sv);hi=Math.max(hi,sv);}
+      });
+    });
+  });
+  if(!isFinite(lo)||!isFinite(hi)){lo=0;hi=100;}
+  const padP=(hi-lo||1)*0.06; lo-=padP; hi+=padP;
+  const py=v=>g.priceTop+(hi-v)/(hi-lo)*(g.priceBot-g.priceTop);
+  const vy=f=>g.volBot-f*(g.volBot-g.volTop);
+  const cx=(i,si)=>g.padL+(i+(si+0.5)/n)*g.slot;
+  const cw=Math.max(1.5,Math.min(8,(g.slot/n)*0.72));
+  ctx.font='11px sans-serif'; ctx.textBaseline='middle';
+  for(let k=0;k<=4;k++){
+    const v=lo+(hi-lo)*k/4, y=py(v);
+    ctx.strokeStyle='#eef2f6'; ctx.lineWidth=1;
+    ctx.beginPath(); ctx.moveTo(g.padL,y); ctx.lineTo(g.W-g.padR,y); ctx.stroke();
+    ctx.fillStyle='#7b8b9c'; ctx.textAlign='right';
+    ctx.fillText(v.toFixed(norm?1:2),g.padL-6,y);
+  }
+  ctx.textAlign='right'; ctx.fillStyle='#7b8b9c';
+  ctx.fillText(norm?'归一(首日=100)':('量 '+(vmaxAll/10000).toFixed(1)+'万'),g.padL-6,g.volTop+8);
+  ctx.strokeStyle='#e6ecf2';
+  ctx.beginPath(); ctx.moveTo(g.padL,g.volTop); ctx.lineTo(g.W-g.padR,g.volTop); ctx.stroke();
+  const maxTicks=Math.max(3,Math.floor(g.plotW/66));
+  const step=Math.max(1,Math.ceil(dates.length/maxTicks));
+  const lastIdx=dates.length-1;
+  ctx.textAlign='center'; ctx.fillStyle='#7b8b9c'; ctx.textBaseline='top';
+  ctx.font='10px sans-serif';
+  dates.forEach((d,i)=>{
+    if(i===lastIdx||(i%step===0&&lastIdx-i>=Math.max(2,Math.floor(step*0.6)))){
+      const tx=Math.min(Math.max(g.padL+(i+0.5)*g.slot,g.padL+26),g.W-g.padR-26);
+      ctx.fillText(step>=20?d.slice(0,7):d,tx,g.volBot+6);
+    }
+  });
+  // 成交量：按股票错位分组
+  dates.forEach((d,i)=>{
+    S.forEach((sr,si)=>{
+      const b=sr.barMap[d]; if(!b||!b[5]) return;
+      const f=vfrac(si,b[5]); if(f<=0) return;
+      const y=vy(f);
+      ctx.fillStyle=sr.color+'40';
+      ctx.fillRect(cx(i,si)-cw/2,y,cw,Math.max(1,g.volBot-y));
+    });
+  });
+  // K线：形态底色 + 个股专属颜色描边/影线；非跟踪日仅显示形态圆点
+  dates.forEach((d,i)=>{
+    S.forEach((sr,si)=>{
+      const b=sr.barMap[d]; if(!b) return;
+      const x=cx(i,si), cell=sr.dayMap[d];
+      if(b[1]===null||b[1]===undefined||b[4]===null||b[4]===undefined){
+        ctx.fillStyle=sr.color;
+        ctx.beginPath(); ctx.arc(x,g.priceBot-4,Math.max(1.4,cw*0.3),0,Math.PI*2); ctx.fill();
+        return;
+      }
+      const o=val(si,b[1]),h=val(si,b[2]),l=val(si,b[3]),cl=val(si,b[4]);
+      const code=(cell&&cell.color&&cell.color!=='n')?cell.color:(cl>=o?'p':'g');
+      const bg=HEX[code]||'#FFFFFF';
+      ctx.strokeStyle=sr.color; ctx.lineWidth=1.5;
+      ctx.beginPath(); ctx.moveTo(x,py(h)); ctx.lineTo(x,py(l)); ctx.stroke();
+      const yo=py(o), yc=py(cl), top=Math.min(yo,yc), hgt=Math.max(2,Math.abs(yc-yo));
+      ctx.fillStyle=bg; ctx.fillRect(x-cw/2,top,cw,hgt);
+      ctx.strokeRect(x-cw/2+0.5,top+0.5,Math.max(1,cw-1),Math.max(1,hgt-1));
+    });
+  });
+  // 均线只画第一只被选中个股
+  const first=S[0];
+  MA_SPECS.forEach(([mt,idx])=>{
+    ctx.strokeStyle=MA_COLORS[mt]; ctx.lineWidth=1.5; ctx.beginPath();
+    let started=false, prevD=null;
+    dates.forEach((d,i)=>{
+      const b=first.barMap[d];
+      const v=b?val(0,b[idx]):null;
+      if(v===null){started=false;prevD=null;return;}
+      const x=g.padL+(i+0.5)*g.slot, y=py(v);
+      if(!started||(prevD&&(new Date(d+'T00:00:00')-new Date(prevD+'T00:00:00'))>15*86400000)){
+        ctx.moveTo(x,y); started=true;
+      }else ctx.lineTo(x,y);
+      prevD=d;
+    });
+    ctx.stroke();
+  });
+  // 右上角按选中顺序纵向列出个股色标名称（不与K线重叠）
+  ctx.font='bold 10px sans-serif'; ctx.textAlign='right'; ctx.textBaseline='middle';
+  S.slice(0,6).forEach((sr,si)=>{
+    const y=g.priceTop+9+si*16, x=g.W-g.padR-3;
+    const tw=ctx.measureText(sr.s.name).width;
+    ctx.fillStyle='rgba(255,255,255,.92)';
+    ctx.fillRect(x-tw-4,y-7,tw+6,15);
+    ctx.fillStyle=sr.color;
+    ctx.fillText(sr.s.name,x,y);
+  });
+  // 第一只个股的入池/出池标记（交替纵向错开标签避免重叠）
+  const seenMark=new Set();
+  const marks=KSTATE.marks.filter(m=>{
+    if(seenMark.has(m.date)||m.date<dates[0]||m.date>dates[dates.length-1]) return false;
+    seenMark.add(m.date); return true;
+  });
+  marks.forEach((m,mi)=>{
+    const i=dates.indexOf(m.date); if(i<0) return;
+    const x=g.padL+(i+0.5)*g.slot;
+    ctx.save(); ctx.strokeStyle=m.color; ctx.setLineDash([4,3]); ctx.lineWidth=1.1;
+    ctx.beginPath(); ctx.moveTo(x,g.priceTop); ctx.lineTo(x,g.volBot); ctx.stroke(); ctx.restore();
+    ctx.fillStyle=m.color; ctx.font='bold 10px sans-serif';
+    ctx.textAlign='center'; ctx.textBaseline='top';
+    ctx.fillText(m.label.replace('入池','入').replace('出池','出'),
+      Math.min(Math.max(x,g.padL+16),g.W-g.padR-16),g.priceTop+1+(mi%2)*12);
+  });
+  if(KSTATE.hover>=0&&KSTATE.hover<dates.length){
+    const x=g.padL+(KSTATE.hover+0.5)*g.slot;
+    ctx.save(); ctx.strokeStyle='rgba(60,80,100,.55)'; ctx.setLineDash([3,3]); ctx.lineWidth=1;
+    ctx.beginPath(); ctx.moveTo(x,g.priceTop); ctx.lineTo(x,g.volBot); ctx.stroke(); ctx.restore();
+  }
+}
+function reasonHtml(r){
+  if(!r) return '';
+  const parts=[];
+  if(r.reason) parts.push(esc(r.reason));
+  if(r.hybk) parts.push('行业：'+esc(r.hybk));
+  const extra=[];
+  if(r.lbc!==undefined&&r.lbc!==null) extra.push('连板 '+esc(r.lbc));
+  if(r.zbc!==undefined&&r.zbc!==null) extra.push('炸板 '+esc(r.zbc));
+  if(r.zttj_days!==undefined&&r.zttj_ct!==undefined) extra.push(esc(r.zttj_days)+'天'+esc(r.zttj_ct)+'板');
+  if(extra.length) parts.push(extra.join(' · '));
+  return parts.length?'<span class="ktip-reason">涨停原因：'+parts.join(' ｜ ')+'</span>':'';
+}
+function klineOverlayHover(ev){
+  if(!KSTATE||KSTATE.mode!=='overlay') return;
+  const canvas=document.getElementById('kcanvas');
+  const dates=KSTATE.axisDates, g=klineGeom(canvas,dates.length);
+  const rect=canvas.getBoundingClientRect();
+  const idx=Math.floor((ev.clientX-rect.left-g.padL)/g.slot);
+  if(idx<0||idx>=dates.length){KSTATE.hover=-1;hideKTip();drawKline();return;}
+  KSTATE.hover=idx;
+  const d=dates[idx];
+  const lines=['<b>'+esc(d)+'</b>'+
+    (KSTATE.yMode==='norm'?'（归一模式，显示原始开高低收与涨跌幅）':'')];
+  const first=KSTATE.series[0], fb=first.barMap[d];
+  lines.push('<span style="color:'+first.color+'">■</span> <b>'+esc(first.s.name)+'</b> 均线：'+
+    MA_SPECS.map(([mt,idx2])=>'MA'+mt+' '+fmtNum(fb?fb[idx2]:null)).join('　'));
+  KSTATE.series.forEach((sr,si)=>{
+    const b=sr.barMap[d], cell=sr.dayMap[d];
+    const pct=b?b[9]:(cell?cell.pct:null);
+    const pctS=(pct===null||pct===undefined)?'--':((pct>0?'+':'')+fmtNum(pct)+'%');
+    const vol=(b&&b[5])?(b[5]/10000).toFixed(1)+'万':'--';
+    const head='<span style="color:'+sr.color+'">■</span> '+esc(sr.s.name)+' ('+esc(sr.s.code)+')'+
+      (cell&&cell.gap?'（非跟踪日形态）':'');
+    let body;
+    if(b&&b[1]!==null&&b[1]!==undefined){
+      body='开 '+fmtNum(b[1])+'　高 '+fmtNum(b[2])+'　低 '+fmtNum(b[3])+'　收 '+fmtNum(b[4])+
+        '　涨跌 '+pctS+'　量 '+vol;
+    }else{
+      body='涨跌 '+pctS+(cell&&cell.desc?'　形态：'+esc(cell.desc).split(String.fromCharCode(10)).join(' / '):'');
+    }
+    lines.push(head+'<br>'+body+
+      (cell&&cell.desc&&b&&b[1]!==null?'<br>形态：'+esc(cell.desc).split(String.fromCharCode(10)).join(' / '):'')+
+      (cell&&cell.reason?'<br>'+reasonHtml(cell.reason):''));
+  });
+  const tip=document.getElementById('khover');
+  tip.innerHTML=lines.join('<br>'); tip.style.display='block';
+  const w=tip.offsetWidth, h=tip.offsetHeight;
+  let tx=ev.clientX+14, ty=ev.clientY+14;
+  if(tx+w>innerWidth-8) tx=ev.clientX-w-14;
+  if(ty+h>innerHeight-8) ty=ev.clientY-h-14;
+  tip.style.left=Math.max(6,tx)+'px'; tip.style.top=Math.max(6,ty)+'px';
+  drawKline();
+}
 function klineHover(ev){
   if(!KSTATE) return;
+  if(KSTATE.mode==='overlay'){klineOverlayHover(ev);return;}
   const canvas=document.getElementById('kcanvas');
-  const bars=KSTATE.c.bars||[];
+  const bars=KSTATE.bars;
   const g=klineGeom(canvas,bars.length);
   const rect=canvas.getBoundingClientRect();
   const idx=Math.floor((ev.clientX-rect.left-g.padL)/g.slot);
   if(idx<0||idx>=bars.length){KSTATE.hover=-1;hideKTip();drawKline();return;}
   KSTATE.hover=idx;
-  const b=bars[idx], cell=KSTATE.c.days[b[0]];
+  const b=bars[idx], cell=KSTATE.dayMap[b[0]];
   const pct=b[9];
+  const mk=KSTATE.marks.filter(m=>m.date===b[0]).map(m=>m.label).join(' / ');
   const lines=[
-    '<b>'+esc(b[0])+'</b>'+(idx===0&&b[0]!==KSTATE.c.entry_date?'（跟踪起始日前一交易日）':''),
+    '<b>'+esc(b[0])+'</b>'+(mk?'（'+esc(mk)+'）':'')+
+      (cell&&cell.gap?'（补档日：仅形态与涨跌幅）':
+        (idx===0&&KSTATE.marks.length&&b[0]<KSTATE.marks[0].date?'（跟踪起始日前一交易日）':'')),
     '开 '+fmtNum(b[1])+'　高 '+fmtNum(b[2])+'　低 '+fmtNum(b[3])+'　收 '+fmtNum(b[4]),
     '涨跌 '+((pct===null||pct===undefined)?'--':((pct>0?'+':'')+fmtNum(pct)+'%'))+
       '　量 '+((b[5]===null||b[5]===undefined)?'--':(b[5]/10000).toFixed(1)+'万'),
-    'MA5 '+fmtNum(b[6])+'　MA10 '+fmtNum(b[7])+'　MA20 '+fmtNum(b[8])
+    MA_SPECS.map(([mt,idx])=>'MA'+mt+' '+fmtNum(b[idx])).join('　')
   ];
   if(cell&&cell.desc) lines.push('形态：'+esc(cell.desc).split(String.fromCharCode(10)).join(' / '));
+  if(cell&&cell.reason) lines.push(reasonHtml(cell.reason));
   const tip=document.getElementById('khover');
   tip.innerHTML=lines.join('<br>'); tip.style.display='block';
   const w=tip.offsetWidth, h=tip.offsetHeight;
@@ -1927,7 +2974,7 @@ function ensureFullOrder(){
   const all=[];
   DATA.stocks.forEach(s=>s.cycles.forEach(c=>all.push({s,c,key:cycleKey(s,c)})));
   const rank={}; CUSTOM_ORDER.forEach((k,i)=>{rank[k]=i;});
-  const defSort=(a,b)=>a.c.entry_date.localeCompare(b.c.entry_date) ||
+  const defSort=(a,b)=>(a.c.pool_entry_date||a.c.entry_date).localeCompare(b.c.pool_entry_date||b.c.entry_date) ||
     a.s.code.localeCompare(b.s.code) || (a.c.pool_id-b.c.pool_id);
   all.sort((a,b)=>{
     const ra=rank[a.key], rb=rank[b.key];
@@ -2016,7 +3063,7 @@ function dragScrollLoop(){
 }
 function onNameMouseDown(e){
   if(e.button!==0) return;
-  if(e.target.closest('.tag-btn,.merge-btn,.range-reset')) return;
+  if(e.target.closest('.tag-btn,.range-reset,.stock-sel')) return;
   const td=e.target.closest('td.col-name.clickable');
   if(!td) return;
   const tr=td.closest('tr.desc-row');
@@ -2207,7 +3254,7 @@ function setStartDate(v){
   if(!DATA) return;
   if(typeof v!=='string'||!v) return;
   const sd=document.getElementById('start-date'), ed=document.getElementById('end-date');
-  const beforeS=sd.value, beforeE=ed.value;
+  const beforeS=RENDERED_RANGE.start, beforeE=RENDERED_RANGE.end;
   sd.value=v;
   constrainDates('start');
   if(sd.value===beforeS && ed.value===beforeE) return;
@@ -2220,7 +3267,7 @@ function setEndDate(v){
   if(!DATA) return;
   if(typeof v!=='string'||!v) return;
   const sd=document.getElementById('start-date'), ed=document.getElementById('end-date');
-  const beforeS=sd.value, beforeE=ed.value;
+  const beforeS=RENDERED_RANGE.start, beforeE=RENDERED_RANGE.end;
   ed.value=v;
   constrainDates('end');
   if(sd.value===beforeS && ed.value===beforeE) return;
@@ -2231,11 +3278,9 @@ function setEndDate(v){
 }
 function toggleMerge(code){
   if(!DATA||!code) return;
-  const on=!MERGED.includes(code);
-  if(on) MERGED.push(code); else MERGED=MERGED.filter(x=>x!==code);
-  hideTip();
-  pushOp({type:'merge_set', code, merged:on});
-  render();
+  const s=DATA.stocks.find(x=>x.code===code); if(!s) return;
+  const info=mergeInfo(s);
+  setMergePlan(code,info?[]:s.cycles.map(c=>c.pool_id),'fill');
 }
 function resetRange(key){
   if(!DATA||!key||!RANGE_EXT[key]) return;
@@ -2293,7 +3338,7 @@ function openMonthPop(anchor){
     if(!months.includes(m)) months.push(m);
   });
   const cur=(document.getElementById('start-date').value||'').slice(0,7);
-  pop.innerHTML='<div class="tagpop-title">选择月份（起始日期跳到该月首日）</div>'+
+  pop.innerHTML='<div class="tagpop-title">选择月份（显示起始跳到该月首日）</div>'+
     '<div class="month-grid">'+months.map(m=>'<button data-month="'+m+'"'+
       (m===cur?' class="active"':'')+' title="'+m+'-01">'+m+'</button>').join('')+'</div>';
   placeTagPop(pop,anchor);
@@ -2357,8 +3402,28 @@ document.getElementById('hscroll').addEventListener('scroll',()=>{
 });
 document.getElementById('wrap').addEventListener('click',e=>{
   if(suppressClick){suppressClick=false; return;}
-  const mBtn=e.target.closest('.merge-btn');
-  if(mBtn){toggleMerge(mBtn.dataset.mergeCode); return;}
+  if(e.target.id==='sel-all'){
+    const cb=e.target, codes=Array.from(document.querySelectorAll('.stock-sel')).map(x=>x.dataset.selCode);
+    const unique=Array.from(new Set(codes));
+    let next=SELECTED.slice();
+    if(cb.checked){
+      unique.forEach(c=>{if(!next.includes(c)) next.push(c);});
+    }else{
+      next=next.filter(c=>!unique.includes(c));
+    }
+    SELECTED=next; syncOverlayBtn();
+    pushOp({type:'stock_select_set',codes:SELECTED.slice()});
+    render(); return;
+  }
+  const sel=e.target.closest('.stock-sel');
+  if(sel){
+    const code=sel.dataset.selCode;
+    toggleStockSelection(code,sel.checked);
+    document.querySelectorAll('.stock-sel').forEach(x=>{x.checked=SELECTED.includes(x.dataset.selCode);});
+    const allCb=document.getElementById('sel-all');
+    if(allCb) allCb.checked=Array.from(document.querySelectorAll('.stock-sel')).every(x=>x.checked);
+    return;
+  }
   const rBtn=e.target.closest('.range-reset');
   if(rBtn){resetRange(rBtn.dataset.resetKey); return;}
   const extTd=e.target.closest('td.ext-start,td.ext-end');
@@ -2421,9 +3486,61 @@ document.getElementById('order-reset').addEventListener('click',()=>{
   pushOp({type:'order_reset', order:[]});
   render();
 });
+document.getElementById('ktools').addEventListener('change',e=>{
+  if(!KSTATE) return;
+  if(e.target.classList&&e.target.classList.contains('kmerge-chk')){
+    const ids=Array.from(e.currentTarget.querySelectorAll('.kmerge-chk:checked'))
+      .map(x=>Number(x.dataset.pool)).sort((a,b)=>a-b);
+    const curInfo=mergeInfo(KSTATE.s);
+    if(ids.length<2&&!curInfo){
+      showToast('至少勾选 2 期才会合并',2200);
+      renderKlineTools();
+      return;
+    }
+    setMergePlan(KSTATE.s.code,ids,curInfo?curInfo.gap:'fill');
+  }else if(e.target.id==='kmerge-gap'){
+    setMergeGap(KSTATE.s.code,e.target.value);
+  }
+});
+document.getElementById('ktools').addEventListener('click',e=>{
+  if(e.target.id==='kmerge-toggle'&&KSTATE) toggleMerge(KSTATE.s.code);
+  else if(e.target.id==='kymode'&&KSTATE){
+    KSTATE.yMode=KSTATE.yMode==='norm'?'price':'norm';
+    renderKlineTools(); drawKline();
+  }
+});
+document.getElementById('koverlay-btn').addEventListener('click',()=>{
+  if(!DATA) return;
+  if(!SELECTED.length){
+    const b=document.getElementById('koverlay-btn');
+    b.textContent='请先勾选股票'; setTimeout(syncOverlayBtn,1200); return;
+  }
+  pushOp({type:'overlay_kline_open',codes:SELECTED.slice()});
+  openKlineOverlay(SELECTED);
+});
+document.getElementById('kstock-bar').addEventListener('change',e=>{
+  if(e.target.id!=='kstock-add'||!e.target.value||!KSTATE) return;
+  const code=e.target.value;
+  const base=KSTATE.mode==='single'?[KSTATE.s.code]:KSTATE.stocks.map(x=>x.code);
+  if(base.length>=STOCK_COLORS.length){showToast('最多叠加 '+STOCK_COLORS.length+' 只',3000); return;}
+  SELECTED=base;
+  if(!SELECTED.includes(code)) SELECTED.push(code);
+  syncOverlayBtn(); pushOp({type:'stock_select_set',codes:SELECTED.slice()});
+  openKlineOverlay(SELECTED,KSTATE.mode==='overlay'?KSTATE.yMode:'norm');
+});
+document.getElementById('kstock-bar').addEventListener('click',e=>{
+  const chip=e.target.closest('.kstock-chip');
+  if(!chip||!KSTATE) return;
+  const code=chip.dataset.removeCode;
+  if(KSTATE.stocks.length<=1) return;
+  SELECTED=KSTATE.stocks.map(x=>x.code).filter(c=>c!==code);
+  syncOverlayBtn(); pushOp({type:'stock_select_set',codes:SELECTED.slice()});
+  openKlineOverlay(SELECTED,KSTATE.yMode);
+});
 document.getElementById('kclose').addEventListener('click',closeKline);
 document.getElementById('kmodal').addEventListener('mousedown',e=>{if(e.target.id==='kmodal')closeKline();});
 document.getElementById('kcanvas').addEventListener('mousemove',klineHover);
+document.getElementById('kcanvas').addEventListener('click',klineHover);
 document.getElementById('kcanvas').addEventListener('mouseleave',()=>{
   if(KSTATE){KSTATE.hover=-1;} hideKTip(); drawKline();
 });
@@ -2490,6 +3607,102 @@ document.getElementById('record-file').addEventListener('change',e=>{
 document.getElementById('filter').addEventListener('blur',flushNameFilter);
 window.addEventListener('pagehide',()=>{try{flushNameFilter();}catch(e){}});
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden'){try{flushNameFilter();}catch(e){}}});
+const UPDATE_SERVICE='http://127.0.0.1:8766';
+let UPDATE_POLL_TIMER=null, TOAST_TIMER=null;
+function showToast(msg,ms){
+  const el=document.getElementById('toast'); if(!el) return;
+  el.textContent=msg; el.classList.add('show');
+  if(TOAST_TIMER) clearTimeout(TOAST_TIMER);
+  TOAST_TIMER=setTimeout(()=>el.classList.remove('show'),ms||2800);
+}
+function fetchControl(path,timeoutMs){
+  const ctl=new AbortController();
+  const timer=setTimeout(()=>ctl.abort(),timeoutMs||5000);
+  return fetch(UPDATE_SERVICE+path,{cache:'no-store',signal:ctl.signal})
+    .then(r=>{if(!r.ok) throw new Error('HTTP '+r.status); return r.json();})
+    .finally(()=>clearTimeout(timer));
+}
+function updProgressShow(){
+  const el=document.getElementById('upd-progress'); if(!el) return;
+  el.classList.add('show');
+  updProgressRender({percent:0,stage:'正在更新',message:'正在连接本地更新服务…'});
+}
+function updProgressRender(p){
+  const el=document.getElementById('upd-progress'); if(!el) return;
+  const pct=Math.max(0,Math.min(100, Number(p&&p.percent)||0));
+  const stageEl=document.getElementById('upd-stage');
+  const pctEl=document.getElementById('upd-pct');
+  const fillEl=document.getElementById('upd-fill');
+  const msgEl=document.getElementById('upd-msg');
+  if(stageEl) stageEl.textContent=(p&&p.stage)||'正在更新';
+  if(pctEl) pctEl.textContent=pct.toFixed(0)+'%';
+  if(fillEl) fillEl.style.width=pct+'%';
+  if(msgEl) msgEl.textContent=(p&&p.message)||'';
+}
+function updProgressHide(){
+  const el=document.getElementById('upd-progress'); if(el) el.classList.remove('show');
+}
+function resetUpdateBtn(){
+  const btn=document.getElementById('refresh-btn'); if(!btn) return;
+  btn.disabled=false; btn.classList.remove('loading'); btn.textContent='⟳ 更新';
+}
+function startManualUpdate(){
+  const btn=document.getElementById('refresh-btn');
+  if(!btn||btn.disabled) return;
+  btn.disabled=true; btn.classList.add('loading'); btn.textContent='⟳ 更新中…';
+  updProgressShow();
+  fetchControl('/update?force=0',6000).then(res=>{
+    if(!res||!res.ok) throw new Error('bad response');
+    if(!res.started) showToast('已有更新任务在运行，等待完成…',4000);
+    pollManualUpdate(Date.now());
+  }).catch(()=>{
+    resetUpdateBtn();
+    updProgressHide();
+    showToast('未连接到本地更新服务：请先运行 auto_update_watch.bat（登录后会自动启动）',6000);
+  });
+}
+function pollManualUpdate(){
+  if(UPDATE_POLL_TIMER) clearTimeout(UPDATE_POLL_TIMER);
+  UPDATE_POLL_TIMER=setTimeout(()=>{
+    fetchControl('/status',5000).then(st=>{
+      if(st&&st.busy){
+        updProgressRender(st.progress||{percent:0,stage:'正在更新',
+          message:'正在检查交易日历与本地数据…'});
+        pollManualUpdate(); return;
+      }
+      updProgressRender({percent:100,stage:'更新完成',
+        message:'正在刷新页面…'});
+      resetUpdateBtn();
+      if(st&&st.error){
+        updProgressHide();
+        showToast('更新失败：'+st.error,6000); return;
+      }
+      const last=(st&&st.last)||{};
+      const n=(last.downloaded||[]).length;
+      const r=(last.repaired||[]).length;
+      let msg='更新完成，正在刷新页面…';
+      if(last.ok){
+        if(n>0) msg='更新完成：新增 '+n+' 个交易日，正在刷新页面…';
+        else if(r>0) msg='更新完成：已修复 '+r+' 个异常交易日，正在刷新页面…';
+        else msg='数据已是最新，正在刷新页面…';
+      }
+      // 更新完毕：显示范围终止日期自动扩展到最新交易日
+      const newEnd=(st&&st.master_max)||last.master_max_after||'';
+      const edEl=document.getElementById('end-date');
+      if(newEnd&&edEl&&(!edEl.value||edEl.value<newEnd)){
+        edEl.value=newEnd;
+        pushOp({type:'end_date_set', value:newEnd});
+      }
+      showToast(msg,3500);
+      setTimeout(()=>location.reload(),1800);
+    }).catch(()=>{
+      resetUpdateBtn();
+      updProgressHide();
+      showToast('查询更新状态失败：本地更新服务可能已退出',6000);
+    });
+  },1200);
+}
+document.getElementById('refresh-btn').addEventListener('click',startManualUpdate);
 document.getElementById('changelog-btn').addEventListener('click',openChangelog);
 document.getElementById('clclose').addEventListener('click',closeChangelog);
 document.getElementById('clmodal').addEventListener('mousedown',e=>{if(e.target.id==='clmodal')closeChangelog();});
@@ -2531,7 +3744,8 @@ def main() -> None:
     record = load_or_create_record(out_dir)
     html_name = f"{args.stem}.html"
     # 旧版多文件输出（JSON + 单文件版）已废弃，存在时一并清理
-    for legacy_name in (f"{args.stem}.json", f"{args.stem}_standalone.html"):
+    for legacy_name in (f"{args.stem}.json", f"{args.stem}_standalone.html",
+                        f"{args.stem}_static.html"):
         legacy = out_dir / legacy_name
         if legacy.exists():
             legacy.unlink()

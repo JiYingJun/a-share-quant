@@ -26,13 +26,16 @@ import argparse
 import csv
 import json
 import shutil
+import socket
 import subprocess
 import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import parse_qs, urlparse
 
 import numpy as np
 import pandas as pd
@@ -40,22 +43,25 @@ import requests
 
 try:
     from .build_index import PROJECT_ROOT
-    from .master_store import read_master, write_master, backup_master
+    from .master_store import (read_master, write_master, DEFAULT_MASTER_DIR,
+                               LEGACY_MASTER_PARQUET)
     from . import merge_daily
     from . import fetch_limit_reasons as flr
     from . import download_daily as dd
 except ImportError:
     from build_index import PROJECT_ROOT
-    from master_store import read_master, write_master, backup_master
+    from master_store import (read_master, write_master, DEFAULT_MASTER_DIR,
+                              LEGACY_MASTER_PARQUET)
     import merge_daily
     import fetch_limit_reasons as flr
     import download_daily as dd
 
-MASTER_PATH = PROJECT_ROOT / "A股日线_2024-09-24_至今_不复权.parquet"
-DAILY_DIR = PROJECT_ROOT / "a_share_daily_by_date"
+MASTER_PATH = DEFAULT_MASTER_DIR if DEFAULT_MASTER_DIR.is_dir() else LEGACY_MASTER_PARQUET
+DAILY_DIR = PROJECT_ROOT / "data" / "daily_by_date"
 REASONS_DIR = PROJECT_ROOT / "data" / "limit_reasons"
 CALENDAR_CACHE = PROJECT_ROOT / "data" / "trade_calendar.json"
-BACKUP_MASTER = PROJECT_ROOT / "data" / "backup" / "master_pre_update.parquet"
+BACKUP_DIR = PROJECT_ROOT / "data" / "backup"
+BACKUP_PREFIX = "master_pre_update"
 DASHBOARD_DIR = PROJECT_ROOT / "dashboard"
 DASH_HTML = DASHBOARD_DIR / "tracking_dashboard.html"
 CUTOFF_HOUR = 16
@@ -359,6 +365,7 @@ def fetch_market_day(trade_date: str, expected_codes: set[str],
                                         prev_close.get(code))
             return row
 
+        failed: list[str] = []
         with ThreadPoolExecutor(max_workers=max(1, workers)) as ex:
             futs = {ex.submit(work, c): c for c in missing}
             for fut in as_completed(futs):
@@ -370,9 +377,33 @@ def fetch_market_day(trade_date: str, expected_codes: set[str],
                 if row is not None:
                     with lock:
                         rows.append(row)
+                else:
+                    failed.append(futs[fut])
                 if done % progress_step == 0 or done == total:
                     frac = 0.12 + 0.84 * done / total
                     emit(frac, f"东财/腾讯补缺 {done}/{total}，成功 {len(rows)}")
+
+        # 补缺失败多为临时网络/限流，先重试再判定，避免把大量正常股票误当停牌
+        for attempt in range(1, 3):
+            if not failed:
+                break
+            retry_codes = sorted(failed)
+            emit(0.96, f"第 {attempt} 轮重试失败股票 {len(retry_codes)} 只")
+            time.sleep(1.0)
+            still: list[str] = []
+            with ThreadPoolExecutor(max_workers=max(1, min(4, workers))) as ex:
+                futs = {ex.submit(work, c): c for c in retry_codes}
+                for fut in as_completed(futs):
+                    try:
+                        row = fut.result()
+                    except Exception:
+                        row = None
+                    if row is not None:
+                        with lock:
+                            rows.append(row)
+                    else:
+                        still.append(futs[fut])
+            failed = still
 
         if rows:
             sup = _normalize_day_df(pd.DataFrame(rows))
@@ -389,8 +420,13 @@ def fetch_market_day(trade_date: str, expected_codes: set[str],
         raise RuntimeError(
             f"{trade_date} 日线下载不足：仅 {len(out)} 行（所有可用数据源均未取全）")
 
-    # 仍缺且前一日有收盘价的标的补为停牌行，保持交易日连续
+    # 仍缺且前一日有收盘价的标的补为停牌行，保持交易日连续；
+    # 但缺失比例过高说明数据源异常，直接报错让更新重试，不写入错误的停牌占位
     still_missing = sorted(c for c in expected_codes if c not in set(out["code"]))
+    if expected_codes and len(still_missing) / max(1, len(expected_codes)) > 0.05:
+        raise RuntimeError(
+            f"{trade_date} 日线缺失过多：{len(still_missing)}/{len(expected_codes)} 只"
+            f"（数据源大面积失败），已中止写入，请稍后重试")
     syn_rows = []
     for code in still_missing:
         pc = prev_close.get(code)
@@ -444,12 +480,14 @@ def merge_new_dates(rows_by_date: dict[str, pd.DataFrame]) -> None:
         cache.to_parquet(DAILY_DIR / f"daily_{ds.replace('-', '')}.parquet",
                          engine="pyarrow", compression="snappy", index=False)
 
+    new_date_set = {pd.Timestamp(ds) for ds in rows_by_date}
+    master = master[~pd.to_datetime(master["date"]).isin(new_date_set)]
     merged = pd.concat([master] + new_frames, ignore_index=True)
     merged = merged.drop_duplicates(subset=["date", "code"], keep="last")
     merged = merge_daily.compute_derived(merged)
     merged = merged[[c for c in master_cols]]
-    backup_master(MASTER_PATH, BACKUP_MASTER.parent, BACKUP_MASTER.stem)
-    write_master(merged, MASTER_PATH)
+    write_master(merged, MASTER_PATH,
+                 backup_dir=BACKUP_DIR, backup_prefix=BACKUP_PREFIX)
 
 
 # ---------------------------------------------------------------------------
@@ -537,6 +575,39 @@ def _run_script(script: str, args: list[str], reporter,
 # 主流程
 # ---------------------------------------------------------------------------
 
+def detect_corrupt_dates(limit: int = 10) -> list[str]:
+    """检查最近按日缓存：停牌占比异常偏高的交易日视为数据源异常，需重新下载修复。"""
+    bad: list[str] = []
+    for fp in sorted(DAILY_DIR.glob("daily_*.parquet"))[-limit:]:
+        try:
+            df = pd.read_parquet(fp, columns=["tradestatus"])
+        except Exception:
+            continue
+        if df.empty:
+            continue
+        sus = ~df["tradestatus"].astype(str).str.strip().isin(["1", "1.0"])
+        if float(sus.mean()) > 0.10:
+            digits = fp.stem.split("_")[-1]
+            if len(digits) == 8 and digits.isdigit():
+                bad.append(f"{digits[:4]}-{digits[4:6]}-{digits[6:]}")
+    return sorted(bad)
+
+
+def _dashboard_stale() -> bool:
+    """看板文件缺失或早于最新按日缓存（说明有新数据未重建看板）。"""
+    if not DASH_HTML.exists():
+        return True
+    try:
+        html_m = DASH_HTML.stat().st_mtime
+        caches = list(DAILY_DIR.glob("daily_*.parquet"))
+        if not caches:
+            return False
+        latest = max(p.stat().st_mtime for p in caches)
+        return latest > html_m + 5
+    except Exception:
+        return False
+
+
 def check_and_update(now: datetime | None = None, force_rebuild: bool = False,
                      reporter=None, workers: int = 8,
                      do_reasons: bool = True, do_rebuild: bool = True) -> dict:
@@ -544,51 +615,58 @@ def check_and_update(now: datetime | None = None, force_rebuild: bool = False,
     now = now or datetime.now()
     result = {
         "ok": True, "cutoff_date": None, "master_max_before": None,
-        "master_max_after": None, "downloaded": [], "reasons": [],
+        "master_max_after": None, "downloaded": [], "repaired": [], "reasons": [],
     }
     try:
         reporter(1, "检查日期", "读取交易日历与本地数据日期")
         sched = get_schedule(now, use_network=True)
         missing = sched["missing_dates"]
+        repaired = [d for d in detect_corrupt_dates() if d not in missing]
+        todo_dates = sorted(set(missing) | set(repaired))
         result["cutoff_date"] = sched["cutoff_date"]
         result["master_max_before"] = sched["master_max"]
+        result["repaired"] = repaired
         reporter(3, "检查日期",
                  f"今天 {sched['today']}，可见截止交易日 {sched['cutoff_date'] or '-'}，"
-                 f"本地最新 {sched['master_max'] or '-'}，待补 {len(missing)} 个交易日")
+                 f"本地最新 {sched['master_max'] or '-'}，待补 {len(missing)} 个交易日"
+                 + (f"，需修复异常日 {len(repaired)} 个" if repaired else ""))
 
-        if not missing and not force_rebuild:
-            if not DASH_HTML.exists():
+        if not todo_dates and not force_rebuild:
+            if _dashboard_stale():
                 force_rebuild = True
-                reporter(5, "检查日期", "看板文件缺失，触发重建")
+                reporter(5, "检查日期", "看板文件缺失或早于最新数据，触发重建")
             else:
                 result["master_max_after"] = sched["master_max"]
                 reporter(100, "完成", "数据已是最新，无需更新")
                 return result
 
         rows_by_date: dict[str, pd.DataFrame] = {}
-        if missing:
+        if todo_dates:
             master = read_master(MASTER_PATH)
             master["date"] = pd.to_datetime(master["date"])
-            last_date = master["date"].max()
-            last_rows = master[master["date"] == last_date].copy()
+            before = master[master["date"] < pd.Timestamp(todo_dates[0])]
+            base_date = (before["date"].max() if not before.empty
+                         else master["date"].max())
+            last_rows = master[master["date"] == base_date].copy()
             expected_codes = set(last_rows["code"].astype(str))
             prev_close = dict(zip(last_rows["code"].astype(str),
                                   last_rows["close"].astype(float)))
             prev_isst = dict(zip(last_rows["code"].astype(str),
                                  last_rows["isST"].astype(str)))
-            total = len(missing)
-            for idx, d in enumerate(missing):
-                p0 = 8 + 46 * idx / total
-                p1 = 8 + 46 * (idx + 1) / total
+            total = len(todo_dates)
+            for idx, d in enumerate(todo_dates):
+                p0 = 8 + 48 * idx / total
+                p1 = 8 + 48 * (idx + 1) / total
+                tag = "修复" if d in repaired else ""
                 reporter(p0, "下载日线",
-                         f"{d}（{idx + 1}/{total}）开始下载")
+                         f"{d}（{idx + 1}/{total}）{tag}开始下载")
                 df = fetch_market_day(
                     d, expected_codes, prev_close, prev_isst,
                     workers=workers,
                     report=lambda frac, msg, p0=p0, p1=p1, d=d,
-                           idx=idx, total=total: reporter(
+                           idx=idx, total=total, tag=tag: reporter(
                         p0 + (p1 - p0) * frac, "下载日线",
-                        f"{d}（{idx + 1}/{total}）{msg}"))
+                        f"{d}（{idx + 1}/{total}）{tag}{msg}"))
                 rows_by_date[d] = df
                 expected_codes = set(df["code"].astype(str))
                 prev_close = dict(zip(df["code"].astype(str),
@@ -601,7 +679,7 @@ def check_and_update(now: datetime | None = None, force_rebuild: bool = False,
             reporter(64, "合并数据", "主文件与按日缓存已更新")
 
         if do_reasons:
-            check_dates = set(missing)
+            check_dates = set(todo_dates)
             cutoff = result["cutoff_date"]
             if cutoff:
                 cal_start = (pd.Timestamp(cutoff) - pd.Timedelta(days=20)).strftime("%Y-%m-%d")
@@ -617,8 +695,13 @@ def check_and_update(now: datetime | None = None, force_rebuild: bool = False,
                         "生成看板", "生成龙图腾看板（单文件 HTML）")
 
         result["master_max_after"] = master_max_date()
-        reporter(100, "完成",
-                 f"更新完成，新增 {len(missing)} 个交易日" if missing else "看板已重建")
+        if missing:
+            msg = f"更新完成，新增 {len(missing)} 个交易日"
+        elif repaired:
+            msg = f"更新完成，修复异常交易日 {len(repaired)} 个"
+        else:
+            msg = "看板已重建"
+        reporter(100, "完成", msg)
         return result
     finally:
         logout_baostock()
@@ -627,12 +710,35 @@ def check_and_update(now: datetime | None = None, force_rebuild: bool = False,
 def _cli_reporter():
     state = {"last_pct": -100.0, "last_stage": None}
 
+    def bar(pct: float, width: int = 22) -> str:
+        n = int(round(width * max(0.0, min(100.0, pct)) / 100.0))
+        return "█" * n + "░" * (width - n)
+
     def cb(percent, stage="", message="", current=None, total=None):
         pct = float(percent)
         if stage != state["last_stage"] or pct >= state["last_pct"] + 1 or pct >= 100:
             state["last_stage"] = stage
             state["last_pct"] = pct
-            print(f"[进度 {pct:5.1f}%] {stage} · {message}", flush=True)
+            print(f"[{bar(pct)}] {pct:5.1f}% {stage} · {message}", flush=True)
+    return cb
+
+
+def _state_reporter():
+    """命令行进度 + 写入 _UPDATE_STATE 供看板 /status 轮询显示进度条。"""
+    cli = _cli_reporter()
+
+    def cb(percent, stage="", message="", current=None, total=None):
+        try:
+            pct = max(0.0, min(100.0, float(percent)))
+        except (TypeError, ValueError):
+            pct = 0.0
+        _set_state(progress={
+            "percent": round(pct, 1),
+            "stage": str(stage or ""),
+            "message": str(message or ""),
+            "at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        })
+        cli(percent, stage, message, current, total)
     return cb
 
 
@@ -647,6 +753,200 @@ def parse_now(s: str | None) -> datetime | None:
     raise argparse.ArgumentTypeError(f"无法解析时间：{s}")
 
 
+WATCH_LOCK_PORT = 47653
+CONTROL_PORT = 8766
+
+_STATE_LOCK = threading.Lock()
+_UPDATE_RUN_LOCK = threading.Lock()
+_UPDATE_STATE: dict = {
+    "busy": False, "last": None, "error": None,
+    "started_at": None, "finished_at": None, "progress": None,
+}
+
+
+def _acquire_watch_lock() -> socket.socket | None:
+    """用本地端口占用保证同一时间只有一个常驻更新进程。"""
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        s.bind(("127.0.0.1", WATCH_LOCK_PORT))
+        s.listen(1)
+        return s
+    except OSError:
+        s.close()
+        return None
+
+
+def _log(msg: str) -> None:
+    print(f"[{datetime.now():%Y-%m-%d %H:%M:%S}] {msg}", flush=True)
+
+
+def _set_state(**kw) -> None:
+    with _STATE_LOCK:
+        _UPDATE_STATE.update(kw)
+
+
+def run_update_job(now: datetime | None = None, force: bool = False,
+                   workers: int = 8, tag: str = "更新") -> dict:
+    """执行一次更新（自动与手动共用，串行执行避免并发写主文件）。"""
+    with _UPDATE_RUN_LOCK:
+        started = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        _set_state(busy=True, last=None, error=None, started_at=started,
+                   finished_at=None, progress=None)
+        _log(f"{tag}开始" + ("（强制重建）" if force else ""))
+        try:
+            res = check_and_update(now=now, force_rebuild=force,
+                                   reporter=_state_reporter(), workers=workers)
+            _set_state(last=res)
+            _log(f"{tag}完成：" + json.dumps(res, ensure_ascii=False))
+            return res
+        except Exception as exc:
+            _set_state(error=str(exc))
+            _log(f"{tag}失败：{exc}")
+            raise
+        finally:
+            _set_state(busy=False,
+                       finished_at=datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
+            logout_baostock()
+
+
+class _ControlHandler(BaseHTTPRequestHandler):
+    server_version = "AShareQuantControl/1.0"
+
+    def log_message(self, fmt, *args):
+        pass
+
+    def _cors(self) -> None:
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        self.send_header("Access-Control-Allow-Private-Network", "true")
+
+    def _json(self, obj: dict, code: int = 200) -> None:
+        body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self._cors()
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_OPTIONS(self):
+        self.send_response(204)
+        self._cors()
+        self.end_headers()
+
+    def do_GET(self):
+        self._handle()
+
+    def do_POST(self):
+        self._handle()
+
+    def _handle(self) -> None:
+        u = urlparse(self.path)
+        q = parse_qs(u.query)
+        if u.path == "/ping":
+            with _STATE_LOCK:
+                busy = bool(_UPDATE_STATE["busy"])
+            self._json({"ok": True, "service": "a-share-quant", "busy": busy})
+            return
+        if u.path == "/status":
+            with _STATE_LOCK:
+                st = dict(_UPDATE_STATE)
+            st["ok"] = True
+            try:
+                st["master_max"] = master_max_date()
+            except Exception:
+                st["master_max"] = None
+            self._json(st)
+            return
+        if u.path == "/update":
+            force = q.get("force", ["0"])[0] in ("1", "true", "True")
+            with _STATE_LOCK:
+                if _UPDATE_STATE["busy"]:
+                    busy = True
+                else:
+                    busy = False
+                    _UPDATE_STATE.update(busy=True, last=None, error=None,
+                                         finished_at=None, progress=None,
+                                         started_at=datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
+            if busy:
+                self._json({"ok": True, "busy": True, "started": False})
+                return
+            threading.Thread(target=_run_manual_update, args=(force,),
+                             name="manual-update", daemon=True).start()
+            self._json({"ok": True, "busy": True, "started": True})
+            return
+        self._json({"ok": False, "error": "not found"}, 404)
+
+
+def _run_manual_update(force: bool) -> None:
+    try:
+        run_update_job(now=None, force=force, tag="手动更新")
+    except Exception:
+        pass
+
+
+def start_control_server(port: int = CONTROL_PORT):
+    """启动本地 HTTP 控制服务，供看板「更新」按钮触发手动更新。"""
+    try:
+        srv = ThreadingHTTPServer(("127.0.0.1", port), _ControlHandler)
+    except OSError as exc:
+        _log(f"控制服务端口 {port} 不可用（{exc}），手动更新按钮将不可用")
+        return None
+    srv.daemon_threads = True
+    threading.Thread(target=srv.serve_forever, name="control-http",
+                     daemon=True).start()
+    _log(f"本地更新控制服务已启动：http://127.0.0.1:{port}")
+    return srv
+
+
+def watch_loop(interval_minutes: int = 10, workers: int = 8,
+               control_port: int = CONTROL_PORT) -> None:
+    """常驻监听：交易日 16:00 后自动补齐当日数据，当日完成即休眠到次日。"""
+    lock = _acquire_watch_lock()
+    if lock is None:
+        _log("已有常驻更新进程在运行，本进程退出")
+        return
+    srv = start_control_server(control_port)
+    interval = max(1, interval_minutes) * 60
+    done_day: str | None = None
+    last_try: datetime | None = None
+    _log("常驻更新已启动：每日 16:00 后自动检查并补齐日线/涨停原因/跟踪池/看板")
+    try:
+        while True:
+            now = datetime.now()
+            today = now.date().isoformat()
+            if now.hour >= CUTOFF_HOUR and done_day != today:
+                due = last_try is None or (now - last_try).total_seconds() >= interval
+                if due:
+                    last_try = now
+                    try:
+                        _log("开始检查并更新")
+                        res = run_update_job(now=now, workers=workers, tag="自动更新")
+                        sched = get_schedule(now, use_network=False)
+                        logout_baostock()
+                        if res.get("ok") and not sched["missing_dates"]:
+                            done_day = today
+                        else:
+                            _log("仍待补交易日：" + json.dumps(
+                                sched["missing_dates"], ensure_ascii=False))
+                    except Exception as exc:
+                        _log(f"更新失败（{interval_minutes} 分钟后重试）：{exc}")
+                    time.sleep(30)
+                    continue
+            time.sleep(60)
+    except KeyboardInterrupt:
+        _log("常驻更新已退出")
+    finally:
+        if srv:
+            try:
+                srv.shutdown()
+            except Exception:
+                pass
+        lock.close()
+
+
 def main() -> None:
     p = argparse.ArgumentParser(description="增量更新日线、涨停原因、跟踪池与看板")
     p.add_argument("--now", type=str, default=None,
@@ -655,6 +955,12 @@ def main() -> None:
                    help="无新交易日时也重算跟踪池与看板")
     p.add_argument("--check", action="store_true",
                    help="只检查并打印交易日历/截止日期/待补日期，不更新")
+    p.add_argument("--watch", action="store_true",
+                   help="常驻监听：交易日 16:00 后自动更新，直到当日补齐")
+    p.add_argument("--interval", type=int, default=10,
+                   help="常驻监听模式下失败重试间隔（分钟，默认 10）")
+    p.add_argument("--port", type=int, default=CONTROL_PORT,
+                   help=f"常驻监听模式下本地更新控制服务端口（默认 {CONTROL_PORT}）")
     p.add_argument("--workers", type=int, default=8, help="东财/腾讯补缺并发数")
     args = p.parse_args()
     now = parse_now(args.now)
@@ -663,6 +969,15 @@ def main() -> None:
         sched = get_schedule(now, use_network=True)
         logout_baostock()
         print(json.dumps(sched, ensure_ascii=False, indent=2))
+        return
+
+    if args.watch:
+        log_path = PROJECT_ROOT / "data" / "auto_update.log"
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        with log_path.open("a", encoding="utf-8", buffering=1) as logf:
+            sys.stdout = logf
+            sys.stderr = logf
+            watch_loop(args.interval, args.workers, args.port)
         return
 
     try:

@@ -19,18 +19,18 @@ import numpy as np
 import pandas as pd
 
 try:
-    from .build_index import PROJECT_ROOT, add_limit_ratio
-    from .master_store import read_master, write_master, backup_master
+    from .build_index import PROJECT_ROOT, add_limit_ratio, limit_prices
+    from .master_store import read_master, write_master, DEFAULT_MASTER_DIR
 except ImportError:
-    from build_index import PROJECT_ROOT, add_limit_ratio
-    from master_store import read_master, write_master, backup_master
+    from build_index import PROJECT_ROOT, add_limit_ratio, limit_prices
+    from master_store import read_master, write_master, DEFAULT_MASTER_DIR
 
 DEFAULT_EXTERNAL = Path(
     "/home/kylin/文档/xwechat_files/wxid_3653456527911_adff/msg/file/2026-12/"
     "A股日线_with_flags(2).parquet"
 )
-DEFAULT_MASTER = PROJECT_ROOT / "A股日线_2024-09-24_至今_不复权.parquet"
-DEFAULT_BY_DATE_DIR = PROJECT_ROOT / "a_share_daily_by_date"
+DEFAULT_MASTER = DEFAULT_MASTER_DIR
+DEFAULT_BY_DATE_DIR = PROJECT_ROOT / "data" / "daily_by_date"
 DEFAULT_BACKUP_DIR = PROJECT_ROOT / "data" / "backup"
 PRICE_TOL = 0.005
 ST_CHANGE_DATE = pd.Timestamp("2026-07-06")
@@ -96,8 +96,7 @@ def compute_derived(df: pd.DataFrame) -> pd.DataFrame:
     out["high_pct"] = (out["high"] / pre - 1) * 100
     out["low_pct"] = (out["low"] / pre - 1) * 100
 
-    up = (pre * (1 + ratio)).round(2)
-    down = (pre * (1 - ratio)).round(2)
+    up, down = limit_prices(pre, ratio)
     tr = out["tradestatus"].astype(str).str.strip().isin(["1", "1.0"])
     clu = (out["close"] >= up - PRICE_TOL) & tr
     cld = (out["close"] <= down + PRICE_TOL) & tr
@@ -159,12 +158,12 @@ def main() -> None:
     merged["连板数"] = merged["连板数"].astype(int)
     merged = fix_suspended(merged)
 
-    # 备份并写主文件
+    # 仅备份本次将被覆盖的分区，然后差异写入主日线
     args.backup_dir.mkdir(parents=True, exist_ok=True)
-    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    backup_master(args.master, args.backup_dir, f"master_pre_merge_{stamp}")
-    write_master(merged, args.master)
-    print(f"备份：{backup}")
+    stamp = f"master_pre_merge_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
+    written = write_master(merged, args.master,
+                           backup_dir=args.backup_dir, backup_prefix=stamp)
+    print(f"备份：{args.backup_dir / stamp}（仅 {len(written)} 个变动分区）")
     print(f"主文件：{args.master} → {len(merged):,} 行，{merged['date'].nunique()} 个交易日，"
           f"{merged['code'].nunique()} 只标的，{len(merged.columns)} 列，"
           f"{merged['date'].min().date()} ~ {merged['date'].max().date()}")

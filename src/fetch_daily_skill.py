@@ -25,14 +25,14 @@ import numpy as np
 import pandas as pd
 
 try:
-    from .master_store import write_master
+    from .master_store import write_master, DEFAULT_MASTER_DIR
 except ImportError:
-    from master_store import write_master
+    from master_store import write_master, DEFAULT_MASTER_DIR
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 START_DATE = "2024-09-24"
-OUTPUT_DIR = PROJECT_ROOT / "a_share_daily_by_date"
-MASTER_PARQUET = PROJECT_ROOT / "A股日线_2024-09-24_至今_不复权.parquet"
+OUTPUT_DIR = PROJECT_ROOT / "data" / "daily_by_date"
+MASTER_PARQUET = DEFAULT_MASTER_DIR
 SEED_PARQUET = PROJECT_ROOT / "data" / "raw" / "A股日线_2024-09-24_至今_不复权.parquet"
 
 KEEP_COLS = [
@@ -60,7 +60,13 @@ def _limit_ratio_vector(codes: pd.Series, dates: pd.Series, is_st: pd.Series) ->
     return ratio
 
 TENCENT_KLINE = "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get"
-UA = {"User-Agent": "Mozilla/5.0"}
+TENCENT_KLINE_ENDPOINTS = [
+    "https://web.ifzq.gtimg.cn/appstock/app/kline/kline",
+    "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get",
+    "https://proxy.finance.qq.com/ifzqgtimg/appstock/app/newfqkline/get",
+]
+UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
+      "Referer": "https://gu.qq.com/"}
 
 
 def parse_args() -> argparse.Namespace:
@@ -160,25 +166,48 @@ def _finish_schema(df: pd.DataFrame, std_code: str, start: str, end: str | None)
 
 
 def fetch_tencent(std_code: str, start: str, end: str | None) -> pd.DataFrame:
-    """腾讯不复权日 K（技能 Layer 1 行情源）。"""
+    """腾讯不复权日 K（技能 Layer 1 行情源，多接口回退）。
+
+    web.ifzq.gtimg.cn 的 fqkline 接口偶发 WAF 拦截（HTTP 501），
+    优先改用同域 kline/kline 接口，失败再依次回退其余接口。
+    """
     import requests
 
     end = end or time.strftime("%Y-%m-%d")
     # 向前多取 15 天，保证目标起始日首行有真实前收可算涨跌幅
     req_start = (pd.Timestamp(start) - pd.Timedelta(days=15)).strftime("%Y-%m-%d")
     param = f"{to_tencent_code(std_code)},day,{req_start},{end},800,"
-    resp = requests.get(TENCENT_KLINE, params={"param": param}, headers=UA, timeout=15)
-    resp.raise_for_status()
-    payload = resp.json().get("data", {}).get(to_tencent_code(std_code), {})
-    rows = payload.get("day") or payload.get("qfqday") or []
-    if not rows:
-        return pd.DataFrame()
-    df = pd.DataFrame([r[:6] for r in rows],
-                      columns=["date", "open", "close", "high", "low", "volume"])
-    qt = payload.get("qt", {}).get(to_tencent_code(std_code), [])
-    if len(qt) > 1:
-        df["isST"] = "1" if "st" in str(qt[1]).lower() else "0"
-    return _finish_schema(df, std_code, start, end)
+    last_err: Exception | None = None
+    for url in TENCENT_KLINE_ENDPOINTS:
+        for attempt in range(2):
+            try:
+                resp = requests.get(url, params={"param": param},
+                                    headers=UA, timeout=15)
+                if resp.status_code != 200:
+                    last_err = RuntimeError(f"HTTP {resp.status_code}")
+                    continue
+                try:
+                    payload = (resp.json().get("data") or {}).get(
+                        to_tencent_code(std_code), {}) or {}
+                except ValueError:
+                    last_err = RuntimeError("响应不是 JSON")
+                    continue
+                rows = payload.get("day") or payload.get("qfqday") or []
+                if not rows:
+                    break
+                df = pd.DataFrame([r[:6] for r in rows],
+                                  columns=["date", "open", "close", "high", "low", "volume"])
+                qt = payload.get("qt", {}).get(to_tencent_code(std_code), [])
+                if len(qt) > 1:
+                    df["isST"] = "1" if "st" in str(qt[1]).lower() else "0"
+                out = _finish_schema(df, std_code, start, end)
+                if not out.empty:
+                    return out
+            except Exception as exc:
+                last_err = exc
+    if last_err is not None:
+        raise last_err
+    return pd.DataFrame()
 
 
 def fetch_mootdx(std_code: str, start: str, end: str | None, offset: int) -> pd.DataFrame:

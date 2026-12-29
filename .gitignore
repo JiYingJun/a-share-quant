@@ -9,16 +9,14 @@ venv/
 *.parquet
 *.csv
 
-# 例外：主日线数据文件（脚本输入，需入库；超过单文件上限后自动拆分为 _2、_3… 分片）
-!A股日线_2024-09-24_至今_不复权.parquet
-!A股日线_2024-09-24_至今_不复权_*.parquet
+# 运行时数据目录（除主日线月分区外，均由主分区重新生成，不入库）
+data/*
+_backup/
 
-# 数据目录（按日拆分文件、分析结果等，均由主文件重新生成）
-a_share_daily_by_date/
-a_share_data/
-track_pool_v2/
-tracking_pool/
-data/
+# 例外：主日线按月分区目录（脚本输入，需入库；每月一个文件，日常更新只改当月分区）
+!data/master/
+data/master/*
+!data/master/*.parquet
 
 #  IDE / 系统
 .idea/

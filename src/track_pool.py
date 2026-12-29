@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""逐日涨停跟踪池（2 连板 / 3 天 2 板口径）。
+"""逐日跟踪池（5 天 2 次触板口径）。
 
 入池规则：
-  将收盘涨停日按"相邻间隔 <= 2 个交易日"链式聚成一簇（即 3 个交易日内出现
-  2 次收盘涨停，2 连板为其特例）；一簇内涨停次数 >= 2 即入池，
-  跟踪起点 T 取该簇的第一个涨停日（从第一个涨停开始跟踪）。
+  将触板日（盘中曾涨停或曾跌停）按"相邻间隔 <= 4 个交易日"链式聚成一簇（即 5 个交易日内
+  出现 2 次触板）；一簇内触板次数 >= 2 即入池，跟踪起点 T 取该簇的第一个触板日，
+  入池日 P 取该簇第 2 次触板日（仅用于默认排序）。
+  同一交易日同时触及涨停与跌停只计 1 次。
 
 出池规则：
   信号集 = 收盘涨停 / 盘中曾涨停 / 收盘跌停 / 盘中曾跌停。
@@ -12,7 +13,7 @@
   第 S + 6 个交易日起剔出；末日仍无 6 连无信号日则跟踪到数据末日。
 
 价格基准：
-  - 累计涨幅基准 = T 日的 preClose（首个涨停前一交易日收盘价）。
+  - 累计涨幅基准 = T 日的 preClose（首个触板前一交易日收盘价）。
 
 跟踪周期 [T, E]（E 为最后一个在池交易日；未出池则到数据末日），逐日记录 OHLC、
 当日涨跌幅、相对入池前收的累计涨幅、涨跌停标记、连板数、形态描述与七色配色代号。
@@ -26,24 +27,24 @@ import numpy as np
 import pandas as pd
 
 try:
-    from .build_index import PROJECT_ROOT, load_daily, locate_input
+    from .build_index import PROJECT_ROOT, limit_prices, load_daily, locate_input
     from .build_cycles import add_flag_columns
     from .kline_desc import describe
     from .kline_color import color_of
 except ImportError:  # 脚本方式运行：python src/track_pool.py
-    from build_index import PROJECT_ROOT, load_daily, locate_input
+    from build_index import PROJECT_ROOT, limit_prices, load_daily, locate_input
     from build_cycles import add_flag_columns
     from kline_desc import describe
     from kline_color import color_of
 
-DEFAULT_OUTPUT_ROOT = PROJECT_ROOT / "tracking_pool"
-DEFAULT_POOL_WINDOW = 3     # 涨停链式聚类窗口：3 个交易日内 2 次涨停（含 2 连板）
+DEFAULT_OUTPUT_ROOT = PROJECT_ROOT / "data" / "tracking_pool"
+DEFAULT_POOL_WINDOW = 5     # 触板链式聚类窗口：5 个交易日内 2 次触板（涨停或跌停）
 DEFAULT_POOL_THRESHOLD = 2
 DEFAULT_HOLD_WINDOW = 5     # 最后信号后保留 5 个交易日，第 6 日剔出
 
 SUMMARY_COLUMNS = [
-    "code", "pool_id", "entry_date", "exit_date", "last_signal_date", "duration",
-    "entry_prev_close", "stop_price", "exit_reason",
+    "code", "pool_id", "entry_date", "pool_entry_date", "exit_date", "last_signal_date",
+    "duration", "entry_prev_close", "stop_price", "exit_reason",
     "final_cum_pct", "max_cum_pct", "min_cum_pct",
     "limit_up_days", "ever_limit_up_days", "file",
 ]
@@ -56,7 +57,7 @@ TRACK_COLUMNS = [
     "one_word_up", "one_word_down", "limit_up_streak",
     "volume_ratio", "limit_up_price", "limit_down_price", "board_streak", "board_label",
     "pattern_desc", "color_code", "is_entry", "is_exit",
-    "entry_date", "exit_date", "entry_prev_close", "stop_price",
+    "entry_date", "pool_entry_date", "exit_date", "entry_prev_close", "stop_price",
 ]
 
 
@@ -67,9 +68,9 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--output-root", type=Path, default=DEFAULT_OUTPUT_ROOT,
                         help="输出根目录（默认 <项目根>/tracking_pool）")
     parser.add_argument("--pool-window", type=int, default=DEFAULT_POOL_WINDOW,
-                        help="涨停链式聚类窗口交易日数（默认 3，即 3 天 2 板）")
+                        help="触板链式聚类窗口交易日数（默认 5，即 5 天 2 次触板）")
     parser.add_argument("--pool-threshold", type=int, default=DEFAULT_POOL_THRESHOLD,
-                        help="聚类内收盘涨停次数阈值（默认 2）")
+                        help="聚类内触板次数阈值（默认 2，涨停板或跌停板均计）")
     parser.add_argument("--hold-window", type=int, default=DEFAULT_HOLD_WINDOW,
                         help="最后涨跌停信号后保留的交易日数（默认 5，第 6 日剔出）")
     parser.add_argument("--tol", type=float, default=0.01, help="涨跌幅容差（百分点）")
@@ -95,48 +96,51 @@ def compute_entry_mask(g: pd.DataFrame, pool_window: int, pool_threshold: int) -
     return raw_entry & ~prev
 
 
-def find_episodes(lu: np.ndarray, signal: np.ndarray,
+def find_episodes(touch: np.ndarray, signal: np.ndarray,
                   pool_window: int = DEFAULT_POOL_WINDOW,
                   pool_threshold: int = DEFAULT_POOL_THRESHOLD,
                   hold_window: int = DEFAULT_HOLD_WINDOW,
-                  active: np.ndarray | None = None) -> list[tuple[int, int, str, int]]:
-    """按新口径切分跟踪周期，返回 [(首个涨停日T, 最后在池日E, 出池原因, 最后信号日S), ...]。
+                  active: np.ndarray | None = None) -> list[tuple[int, int, str, int, int]]:
+    """按 5 天 2 次触板口径切分跟踪周期。
 
-    入池：收盘涨停日按相邻间隔 <= pool_window-1（默认 2）链式聚簇，
-          簇内涨停数 >= pool_threshold（默认 2）即入池，起点为该簇首个涨停日。
+    返回 [(首个触板日T, 最后在池日E, 出池原因, 最后信号日S, 入池日P), ...]。
+    入池：触板日（盘中曾涨停或曾跌停）按相邻间隔 <= pool_window-1（默认 4）链式聚簇，
+          簇内触板数 >= pool_threshold（默认 2）即入池；跟踪起点 T 为该簇首个触板日，
+          入池日 P 为该簇第 2 次触板日（仅用于默认排序，不改变跟踪起点）。
     出池：找到跟踪期内最后一个涨跌停信号日 S，保留至 S + hold_window 个正常交易日，
           第 S + hold_window + 1 个正常交易日剔出；停牌日（active=False）不计入该保留计数。
     """
-    n = len(lu)
+    n = len(touch)
     if n < 2:
         return []
     if active is None:
         active = np.ones(n, dtype=bool)
     max_gap = max(1, pool_window - 1)
-    episodes: list[tuple[int, int, str, int]] = []
+    episodes: list[tuple[int, int, str, int, int]] = []
     i = 0
     while i < n:
-        if not lu[i]:
+        if not touch[i]:
             i += 1
             continue
         cluster = [i]
-        last_lu = i
+        last_touch = i
         while True:
             nxt = None
-            for k in range(last_lu + 1, min(last_lu + max_gap + 1, n)):
-                if lu[k]:
+            for k in range(last_touch + 1, min(last_touch + max_gap + 1, n)):
+                if touch[k]:
                     nxt = k
                     break
             if nxt is None:
                 break
             cluster.append(nxt)
-            last_lu = nxt
+            last_touch = nxt
 
         if len(cluster) < pool_threshold:
             i = cluster[-1] + 1
             continue
 
         entry = cluster[0]
+        pool_entry = cluster[min(pool_threshold - 1, len(cluster) - 1)]
         # 首个"连续 hold_window+1 个正常交易日无信号"的日期 e；E = e-1
         # 停牌日不计数也不重置计数，仅顺延保留时间
         e = None
@@ -158,7 +162,7 @@ def find_episodes(lu: np.ndarray, signal: np.ndarray,
 
         sig_pos = np.flatnonzero(signal[entry:exit_idx + 1])
         last_signal = entry + int(sig_pos[-1]) if len(sig_pos) else entry
-        episodes.append((entry, exit_idx, reason, last_signal))
+        episodes.append((entry, exit_idx, reason, last_signal, pool_entry))
         i = exit_idx + 1
     return episodes
 
@@ -203,7 +207,11 @@ def build_track_for_code(code: str, g: pd.DataFrame, args: argparse.Namespace,
             continue
         sub = g.iloc[idxs]
         preclose = sub["preClose"].to_numpy(dtype=float)
-        lu = sub["close_limit_up"].to_numpy(dtype=bool)
+        # 触板日：盘中曾涨停或曾跌停（含收盘封板），同一交易日只计 1 次
+        touch = (
+            sub["ever_limit_up"].to_numpy(dtype=bool)
+            | sub["ever_limit_down"].to_numpy(dtype=bool)
+        )
         signal = (
             sub["close_limit_up"].to_numpy(dtype=bool)
             | sub["ever_limit_up"].to_numpy(dtype=bool)
@@ -211,9 +219,9 @@ def build_track_for_code(code: str, g: pd.DataFrame, args: argparse.Namespace,
             | sub["ever_limit_down"].to_numpy(dtype=bool)
         )
         active = sub["tradestatus"].astype(str).str.strip().isin(["1", "1.0"]).to_numpy(dtype=bool)
-        episodes = find_episodes(lu, signal, args.pool_window,
+        episodes = find_episodes(touch, signal, args.pool_window,
                                  args.pool_threshold, args.hold_window, active=active)
-        for t, e, reason, last_signal in episodes:
+        for t, e, reason, last_signal, pool_entry in episodes:
             cid += 1
             entry_prev_close = float(preclose[t])  # 首个涨停前一交易日收盘价
             stop_price = np.nan                    # 新口径不再使用出池基准价
@@ -245,6 +253,7 @@ def build_track_for_code(code: str, g: pd.DataFrame, args: argparse.Namespace,
             seg["is_entry"] = seg["days_since_entry"] == 0
             seg["is_exit"] = seg["days_since_entry"] == len(seg) - 1
             seg["entry_date"] = sub.iloc[t]["date"]
+            seg["pool_entry_date"] = sub.iloc[pool_entry]["date"]
             seg["exit_date"] = sub.iloc[e]["date"]
             seg["entry_prev_close"] = entry_prev_close
             seg["stop_price"] = stop_price
@@ -259,6 +268,7 @@ def build_track_for_code(code: str, g: pd.DataFrame, args: argparse.Namespace,
                 "code": code,
                 "pool_id": cid,
                 "entry_date": sub.iloc[t]["date"],
+                "pool_entry_date": sub.iloc[pool_entry]["date"],
                 "exit_date": sub.iloc[e]["date"],
                 "last_signal_date": sub.iloc[last_signal]["date"],
                 "duration": len(seg),
@@ -296,8 +306,7 @@ def build(args: argparse.Namespace) -> None:
           .transform(lambda s: s / s.shift(1).rolling(5, min_periods=1).mean())
     )
     ratio = df["limit_ratio"] if "limit_ratio" in df.columns else 0.10
-    df["limit_up_price"] = (df["preClose"] * (1 + ratio)).round(2)
-    df["limit_down_price"] = (df["preClose"] * (1 - ratio)).round(2)
+    df["limit_up_price"], df["limit_down_price"] = limit_prices(df["preClose"], ratio)
     df["board_streak"] = (
         df.groupby(["code", "_seg"])["close_limit_up"]
           .transform(lambda s: s.groupby((~s).cumsum()).cumsum())
@@ -324,7 +333,7 @@ def build(args: argparse.Namespace) -> None:
 
     summary_df = pd.DataFrame(all_summaries, columns=SUMMARY_COLUMNS)
     if not summary_df.empty:
-        summary_df = summary_df.sort_values(["entry_date", "code", "pool_id"]).reset_index(drop=True)
+        summary_df = summary_df.sort_values(["pool_entry_date", "code", "pool_id"]).reset_index(drop=True)
     summary_file = output_root / "tracking_summary.parquet"
     summary_df.to_parquet(summary_file, engine="pyarrow", compression="snappy", index=False)
 

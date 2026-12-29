@@ -25,18 +25,15 @@ import numpy as np
 import pandas as pd
 
 try:
-    from .master_store import read_master
+    from .master_store import read_master, DEFAULT_MASTER_DIR
 except ImportError:
-    from master_store import read_master
+    from master_store import read_master, DEFAULT_MASTER_DIR
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
 DEFAULT_CANDIDATES = [
+    DEFAULT_MASTER_DIR,
     PROJECT_ROOT / "A股日线_2024-09-24_至今_不复权.parquet",
-    PROJECT_ROOT / "a_share_daily_by_date" / "A股日线_2024-09-24_至今_不复权.parquet",
-    PROJECT_ROOT / "a_share_daily" / "A股日线_2024-09-24_至今.parquet",
-    PROJECT_ROOT / "a_share_data" / "A股日线_with_flags.parquet",
-    PROJECT_ROOT / "data" / "raw" / "A股日线_2024-09-24_至今_不复权.parquet",
 ]
 
 REQUIRED_COLUMNS = {"date", "code", "close", "pctChg", "tradestatus"}
@@ -47,7 +44,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--input", type=Path, default=None,
                         help="主日线 parquet 路径；不指定则按默认候选列表自动查找")
     parser.add_argument("--output-dir", type=Path,
-                        default=PROJECT_ROOT / "a_share_data" / "indices",
+                        default=PROJECT_ROOT / "data" / "indices",
                         help="输出目录")
     parser.add_argument("--window", type=int, default=10, help="涨停次数回看窗口（交易日）")
     parser.add_argument("--min-zt-count", type=int, default=2, help="入选所需的最少涨停次数")
@@ -72,8 +69,9 @@ def locate_input(explicit: Path | None) -> Path:
     )
 
 
-def load_daily(path: Path) -> pd.DataFrame:
-    df = read_master(path)
+def load_daily(path: Path, start: str | None = None,
+               end: str | None = None) -> pd.DataFrame:
+    df = read_master(path, start=start, end=end)
     missing = REQUIRED_COLUMNS - set(df.columns)
     if missing:
         raise ValueError(f"主日线文件缺少必要列：{sorted(missing)}；实际列为 {list(df.columns)}")
@@ -102,6 +100,19 @@ def add_limit_ratio(df: pd.DataFrame, st_change_date: pd.Timestamp) -> pd.Series
         ratio[st_idx] = np.where(dates[st_idx] >= st_change_date, 0.10, 0.05)
 
     return pd.Series(ratio, index=df.index, name="limit_ratio")
+
+
+def round_price(x):
+    """A股价格按分四舍五入（半入），避免银行家舍入与浮点误差漏判涨跌停边界。"""
+    arr = np.asarray(pd.to_numeric(x, errors="coerce"), dtype=float)
+    return np.floor(arr * 100.0 + 0.5) / 100.0
+
+
+def limit_prices(preclose, ratio):
+    """返回 (涨停价, 跌停价)，均按分四舍五入。"""
+    pre = pd.to_numeric(preclose, errors="coerce")
+    r = pd.to_numeric(ratio, errors="coerce")
+    return round_price(pre * (1 + r)), round_price(pre * (1 - r))
 
 
 def build(args: argparse.Namespace) -> None:

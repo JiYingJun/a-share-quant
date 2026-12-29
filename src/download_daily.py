@@ -23,16 +23,16 @@ import numpy as np
 import pandas as pd
 
 try:
-    from .master_store import write_master
+    from .master_store import write_master, DEFAULT_MASTER_DIR
 except ImportError:
-    from master_store import write_master
+    from master_store import write_master, DEFAULT_MASTER_DIR
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
 START_DATE = "2024-09-24"
-OUTPUT_DIR = PROJECT_ROOT / "a_share_daily_by_date"
-MASTER_PARQUET = PROJECT_ROOT / "A股日线_2024-09-24_至今_不复权.parquet"
-OLD_BY_STOCK_DIR = PROJECT_ROOT / "a_share_daily" / "by_stock"
+OUTPUT_DIR = PROJECT_ROOT / "data" / "daily_by_date"
+MASTER_PARQUET = DEFAULT_MASTER_DIR
+OLD_BY_STOCK_DIR = PROJECT_ROOT / "data" / "by_stock"
 
 MIN_INTERVAL_SECONDS = 0.5
 MAX_RETRIES_PER_DATE = 3

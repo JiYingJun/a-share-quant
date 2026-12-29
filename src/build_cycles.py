@@ -18,11 +18,11 @@ import numpy as np
 import pandas as pd
 
 try:
-    from .build_index import PROJECT_ROOT, add_limit_ratio, load_daily, locate_input
+    from .build_index import PROJECT_ROOT, add_limit_ratio, limit_prices, load_daily, locate_input
 except ImportError:  # 直接以脚本方式运行：python src/build_cycles.py
-    from build_index import PROJECT_ROOT, add_limit_ratio, load_daily, locate_input
+    from build_index import PROJECT_ROOT, add_limit_ratio, limit_prices, load_daily, locate_input
 
-DEFAULT_OUTPUT_ROOT = PROJECT_ROOT / "track_pool_v2"
+DEFAULT_OUTPUT_ROOT = PROJECT_ROOT / "data" / "track_pool_v2"
 
 SUMMARY_COLUMNS = [
     "code", "cycle_id", "start_date", "confirm_date", "end_date",
@@ -78,8 +78,7 @@ def add_flag_columns(df: pd.DataFrame, tol: float, st_change_date: pd.Timestamp)
 
     # 涨跌停价按分四舍五入后比较，容差与 kline_color / kline_desc 的半分钱一致。
     # 百分比容差会漏判边界（如 preClose=27.83 跌停价 25.05，low=25.05 却 low_pct=-9.989%）。
-    up_price = (preclose * (1 + df["limit_ratio"])).round(2)
-    down_price = (preclose * (1 - df["limit_ratio"])).round(2)
+    up_price, down_price = limit_prices(preclose, df["limit_ratio"])
     price_tol = 0.005
 
     df["ever_limit_up"] = (high >= up_price - price_tol) & trading
