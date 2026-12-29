@@ -1,1 +1,1 @@
-dashboard/tracking_dashboard.html filter=lfs diff=lfs merge=lfs -text
+dashboard/data/*.js filter=lfs diff=lfs merge=lfs -text

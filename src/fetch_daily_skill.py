@@ -197,6 +197,9 @@ def fetch_tencent(std_code: str, start: str, end: str | None) -> pd.DataFrame:
                     break
                 df = pd.DataFrame([r[:6] for r in rows],
                                   columns=["date", "open", "close", "high", "low", "volume"])
+                # 腾讯日K成交量单位按板块不同：科创板(sh.68*)返回股，其余返回手，统一换算为股
+                if not std_code.startswith("sh.68"):
+                    df["volume"] = pd.to_numeric(df["volume"], errors="coerce") * 100.0
                 qt = payload.get("qt", {}).get(to_tencent_code(std_code), [])
                 if len(qt) > 1:
                     df["isST"] = "1" if "st" in str(qt[1]).lower() else "0"

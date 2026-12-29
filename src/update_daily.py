@@ -66,6 +66,9 @@ DASHBOARD_DIR = PROJECT_ROOT / "dashboard"
 DASH_HTML = DASHBOARD_DIR / "tracking_dashboard.html"
 CUTOFF_HOUR = 16
 MIN_ROWS_PER_DAY = 1000
+BS_LOGIN_RETRIES = 3
+BS_LOGIN_BACKOFF = (0.5, 1.5, 3.0)
+BS_FETCH_RETRIES = 2
 ST_CHANGE_DATE = pd.Timestamp("2026-07-06")
 
 CACHE_COLS = [
@@ -118,30 +121,65 @@ def _save_cal_cache(days: dict[str, bool]) -> None:
         pass
 
 
+def _reset_baostock_socket() -> None:
+    """清理 baostock 全局 socket：库内 connect 失败仍会写入未连接 socket，需主动清掉。"""
+    try:
+        import baostock.common.context as bs_ctx
+        sock = getattr(bs_ctx, "default_socket", None)
+        if sock is not None:
+            try:
+                sock.close()
+            except Exception:
+                pass
+            setattr(bs_ctx, "default_socket", None)
+    except Exception:
+        pass
+
+
+def _baostock_probe() -> bool:
+    """轻量交易日历查询，确认登录后的 socket 实际可收发数据。"""
+    try:
+        import baostock as bs
+        rs = bs.query_trade_dates(start_date="2026-01-01", end_date="2026-01-05")
+        return rs.error_code == "0" and bool(rs.next())
+    except Exception:
+        return False
+
+
 def ensure_baostock() -> bool:
     global _BS_READY
     if _BS_READY:
         return True
     try:
         import baostock as bs
-        lg = bs.login()
-        if getattr(lg, "error_code", "") == "0":
-            _BS_READY = True
-            return True
-    except Exception:
-        pass
+    except Exception as exc:
+        print(f"baostock 模块不可用：{type(exc).__name__}: {exc}")
+        return False
+    for attempt in range(1, BS_LOGIN_RETRIES + 1):
+        _reset_baostock_socket()
+        try:
+            lg = bs.login()
+            code = getattr(lg, "error_code", "")
+            msg = getattr(lg, "error_msg", "")
+            if code == "0" and _baostock_probe():
+                _BS_READY = True
+                return True
+            print(f"baostock 登录/探活失败（{attempt}/{BS_LOGIN_RETRIES}）：{code} {msg}")
+        except Exception as exc:
+            print(f"baostock 登录异常（{attempt}/{BS_LOGIN_RETRIES}）：{type(exc).__name__}: {exc}")
+        if attempt < BS_LOGIN_RETRIES:
+            time.sleep(BS_LOGIN_BACKOFF[min(attempt - 1, len(BS_LOGIN_BACKOFF) - 1)])
     return False
 
 
 def logout_baostock() -> None:
     global _BS_READY
-    if not _BS_READY:
-        return
     try:
         import baostock as bs
         bs.logout()
     except Exception:
         pass
+    _reset_baostock_socket()
     _BS_READY = False
 
 
@@ -236,15 +274,25 @@ def _normalize_day_df(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def fetch_baostock_day(trade_date: str) -> pd.DataFrame | None:
+    """拉全市场日线；连接或行数异常时重登录重试，确认不可用后才交回降级。"""
+    global _BS_READY
     if not ensure_baostock():
         return None
-    try:
-        df = dd.fetch_one_date(trade_date, max_retries=1)
-    except Exception:
-        return None
-    if df is None or df.empty:
-        return None
-    return _normalize_day_df(df)
+    for attempt in range(1, BS_FETCH_RETRIES + 1):
+        try:
+            df = dd.fetch_one_date(trade_date, max_retries=1)
+        except Exception as exc:
+            df = None
+            print(f"baostock 日线异常（{attempt}/{BS_FETCH_RETRIES}）：{type(exc).__name__}: {exc}")
+        out = _normalize_day_df(df) if df is not None and not df.empty else None
+        if out is not None and len(out) >= MIN_ROWS_PER_DAY:
+            return out
+        print(f"baostock 日线不足或为空（{attempt}/{BS_FETCH_RETRIES}）：{trade_date}")
+        if attempt < BS_FETCH_RETRIES:
+            _BS_READY = False
+            logout_baostock()
+            ensure_baostock()
+    return None
 
 
 def fetch_eastmoney_one(std_code: str, trade_date: str,
@@ -318,7 +366,7 @@ def fetch_tencent_one(std_code: str, trade_date: str,
         "date": trade_date, "code": std_code,
         "open": float(r["open"]), "high": float(r["high"]), "low": float(r["low"]),
         "close": close, "preclose": pre,
-        "volume": float(r["volume"]) * 100.0,  # 腾讯单位手 -> 股
+        "volume": float(r["volume"]),  # fetch_tencent 已按板块统一换算为股
         "amount": np.nan, "turn": np.nan,
         "tradestatus": "1",
         "pctChg": (close / pre - 1) * 100 if pre else np.nan,
