@@ -38,15 +38,17 @@ DEFAULT_REASONS_DIR = PROJECT_ROOT / "data" / "limit_reasons"
 DEFAULT_START_DATE = "2026-12-01"
 RECORD_FILE_NAME = "操作记录.json"
 RECORD_DESCRIPTION = ("龙图腾看板操作记录：保存排序、标签、自定义标签、标签筛选、名称搜索词、"
-                      "起止日期、多期合并、延伸范围与缩放等当前状态及最近操作历史；关联记录文件后由看板自动写回，"
-                      "也可导出/导入；生成/更新看板时自动读取。")
+                      "起止日期、多期合并与勾选合并方案、延伸范围、叠加K线勾选与纵轴口径、缩放等当前状态"
+                      "及最近操作历史；关联记录文件后由看板自动写回，也可导出/导入；生成/更新看板时自动读取。")
 RECORD_HISTORY_LIMIT = 300
 
 
 def default_record_state() -> dict:
     return {"order": [], "tags": {}, "custom_tags": [], "tag_filter": [],
             "name_filter": "", "start_date": None, "end_date": None,
-            "merged": [], "range_ext": {}, "zoom": 100}
+            "data_end": None, "merged": [], "merge_plans": {},
+            "range_ext": {}, "selected_stocks": [],
+            "overlay_mode": "norm", "zoom": 100}
 
 
 def normalize_record_state(state) -> dict:
@@ -71,12 +73,33 @@ def normalize_record_state(state) -> dict:
         out["start_date"] = state["start_date"]
     if isinstance(state.get("end_date"), str) and state["end_date"]:
         out["end_date"] = state["end_date"]
+    if isinstance(state.get("data_end"), str) and state["data_end"]:
+        out["data_end"] = state["data_end"]
     merged = state.get("merged")
     if isinstance(merged, list):
         out["merged"] = []
         for code in merged:
             if isinstance(code, str) and code and code not in out["merged"]:
                 out["merged"].append(code)
+    plans = state.get("merge_plans")
+    if isinstance(plans, dict):
+        for code, plan in plans.items():
+            if not isinstance(code, str) or not code or not isinstance(plan, dict):
+                continue
+            raw_ids = plan.get("ids")
+            if not isinstance(raw_ids, list):
+                continue
+            ids = sorted({x for x in raw_ids
+                          if isinstance(x, int) and not isinstance(x, bool) and x > 0})
+            if len(ids) >= 2:
+                out["merge_plans"][code] = {"ids": ids, "gap": "fill"}
+    selected = state.get("selected_stocks")
+    if isinstance(selected, list):
+        for key in selected:
+            if isinstance(key, str) and key and key not in out["selected_stocks"]:
+                out["selected_stocks"].append(key)
+    if state.get("overlay_mode") == "price":
+        out["overlay_mode"] = "price"
     ext = state.get("range_ext")
     if isinstance(ext, dict):
         for key, val in ext.items():
@@ -145,10 +168,24 @@ def state_from_history(history: list) -> dict:
         elif t == "merge_set":
             code = op.get("code")
             if isinstance(code, str) and code:
+                st["merge_plans"].pop(code, None)
                 if op.get("merged") and code not in st["merged"]:
                     st["merged"].append(code)
                 elif not op.get("merged") and code in st["merged"]:
                     st["merged"] = [x for x in st["merged"] if x != code]
+        elif t == "merge_plan_set":
+            code = op.get("code")
+            if isinstance(code, str) and code:
+                st["merged"] = [x for x in st["merged"] if x != code]
+                plan = op.get("plan")
+                ids = []
+                if isinstance(plan, dict) and isinstance(plan.get("ids"), list):
+                    ids = sorted({x for x in plan["ids"]
+                                  if isinstance(x, int) and not isinstance(x, bool) and x > 0})
+                if len(ids) >= 2:
+                    st["merge_plans"][code] = {"ids": ids, "gap": "fill"}
+                else:
+                    st["merge_plans"].pop(code, None)
         elif t == "range_ext_set":
             key = op.get("key")
             rng = op.get("range")
@@ -166,6 +203,16 @@ def state_from_history(history: list) -> dict:
             key = op.get("key")
             if isinstance(key, str):
                 st["range_ext"].pop(key, None)
+        elif t in ("stock_select_set", "overlay_kline_open"):
+            codes = op.get("codes")
+            if isinstance(codes, list):
+                out = []
+                for key in codes:
+                    if isinstance(key, str) and key and key not in out:
+                        out.append(key)
+                st["selected_stocks"] = out
+        elif t == "overlay_mode_set":
+            st["overlay_mode"] = "price" if op.get("value") == "price" else "norm"
         elif t == "zoom_set":
             val = op.get("value")
             if isinstance(val, (int, float)):
@@ -611,6 +658,16 @@ CHANGELOG = [
         "steps": [
             "保持 dashboard/tracking_dashboard.html 与同目录 data/daily_*.js 一起存放，双击 HTML 即可查看。",
             "每次运行更新或生成看板时，data/daily_*.js 会按最新日线文件重新生成。",
+        ],
+    },
+    {
+        "version": "v2026.12.30.1",
+        "type": "功能优化",
+        "title": "操作记录补全合并方案、叠加勾选与叠加图口径",
+        "desc": "规则：操作记录状态快照与操作历史补充保存多期勾选合并方案（merge_plans）、叠加K线勾选股票（selected_stocks）、叠加图纵轴口径相对超额/原始价格（overlay_mode）及数据末日标记（data_end）；修复生成/更新看板读取并规范化操作记录时丢失合并方案与叠加勾选、以及由纯历史重放时缺少对应当前操作的问题。",
+        "steps": [
+            "在K线弹框勾选合并期数、在列表勾选叠加股票、切换叠加图「相对超额(%)」/「原始价格」后，均会写入状态快照与操作历史，并随关联记录文件自动写回 dashboard/操作记录.json。",
+            "运行更新或重新生成看板后，合并方案、叠加勾选与叠加口径保持生效；换电脑或导入记录文件后同样恢复。",
         ],
     },
 ]
@@ -1410,9 +1467,9 @@ const HISTORY_KEY='longtutu_operation_history_v1';
 const RECORD_CACHE_KEY='longtutu_record_v2';
 const RECORD_FS_DB='longtutu_record_fs_v1';
 const RECORD_HISTORY_LIMIT=300;
-const RECORD_DEFAULT_DESC='龙图腾看板操作记录：保存排序、标签、自定义标签、标签筛选、搜索词、起止日期、多期合并、延伸范围与缩放等当前状态及最近操作历史；关联记录文件后由看板自动写回，也可导出/导入；生成/更新看板时自动读取。';
+const RECORD_DEFAULT_DESC='龙图腾看板操作记录：保存排序、标签、自定义标签、标签筛选、搜索词、起止日期、多期合并与勾选合并方案、延伸范围、叠加K线勾选与纵轴口径、缩放等当前状态及最近操作历史；关联记录文件后由看板自动写回，也可导出/导入；生成/更新看板时自动读取。';
 let OP_HISTORY=[], REPLAYING=false;
-let MERGED=[], RANGE_EXT={}, MERGE_PLANS={};
+let MERGED=[], RANGE_EXT={}, MERGE_PLANS={}, OVERLAY_MODE='norm';
 let CURRENT_RECORD=null, FILE_HANDLE=null, FILE_PERMISSION='none';
 let FILE_SAVE_TIMER=null, LAST_SAVE_ISO=null, LAST_FILE_SAVE_ISO=null;
 const WD=['日','一','二','三','四','五','六'];
@@ -1455,7 +1512,7 @@ function normalizeStringList(arr){
 }
 function defaultState(){
   return {order:[],tags:{},custom_tags:[],tag_filter:[],name_filter:'',start_date:null,end_date:null,data_end:null,
-          merged:[],merge_plans:{},range_ext:{},zoom:100,selected_stocks:[]};
+          merged:[],merge_plans:{},range_ext:{},zoom:100,selected_stocks:[],overlay_mode:'norm'};
 }
 function normalizeRangeExt(v){
   const out={};
@@ -1528,6 +1585,7 @@ function normalizeState(s){
   out.merge_plans=normalizeMergePlans(s.merge_plans);
   out.range_ext=normalizeRangeExt(s.range_ext);
   out.selected_stocks=normalizeSelection(s.selected_stocks);
+  out.overlay_mode=s.overlay_mode==='price'?'price':'norm';
   const z=Number(s.zoom);
   out.zoom=(Number.isFinite(z)&&z>0)?Math.max(70,Math.min(220,Math.round(z/5)*5)):100;
   return out;
@@ -1550,8 +1608,9 @@ function meaningfulState(s){
   const de=!!(s.end_date&&s.end_date!==defaultEndDate());
   return !!(s.order.length||Object.keys(s.tags).length||s.custom_tags.length||
     s.tag_filter.length||s.name_filter||Number(s.zoom)!==100||sd||de||
-    s.merged.length||Object.keys(s.range_ext||{}).length||
-    (s.selected_stocks&&s.selected_stocks.length));
+    s.merged.length||Object.keys(s.merge_plans||{}).length||
+    Object.keys(s.range_ext||{}).length||
+    (s.selected_stocks&&s.selected_stocks.length)||(s.overlay_mode&&s.overlay_mode!=='norm'));
 }
 function collectState(){
   const inp=document.getElementById('filter');
@@ -1571,6 +1630,7 @@ function collectState(){
     merge_plans:MERGE_PLANS,
     range_ext:RANGE_EXT,
     selected_stocks:SELECTED.slice(),
+    overlay_mode:OVERLAY_MODE,
     zoom:zm?Number(zm.value):100
   });
 }
@@ -1589,6 +1649,11 @@ function applyState(raw){
   MERGE_PLANS=normalizeMergePlans(s.merge_plans);
   RANGE_EXT=normalizeRangeExt(s.range_ext);
   SELECTED=normalizeSelection(s.selected_stocks);
+  OVERLAY_MODE=s.overlay_mode==='price'?'price':'norm';
+  if(KSTATE&&KSTATE.mode==='overlay'){
+    KSTATE.yMode=OVERLAY_MODE;
+    renderKlineTools(); drawKline();
+  }
   syncOverlayBtn();
   const inp=document.getElementById('filter'); if(inp) inp.value=s.name_filter;
   const sd=document.getElementById('start-date'); if(sd) sd.value=s.start_date||defaultStartDate()||'';
@@ -1605,7 +1670,7 @@ function applyState(raw){
 }
 function resetStateFromDefaults(){
   CUSTOM_ORDER=[]; TAGS={}; CUSTOM_TAGS=[]; TAG_FILTER=[];
-  MERGED=[]; MERGE_PLANS={}; RANGE_EXT={}; SELECTED=[];
+  MERGED=[]; MERGE_PLANS={}; RANGE_EXT={}; SELECTED=[]; OVERLAY_MODE='norm';
   syncOverlayBtn();
   const inp=document.getElementById('filter'); if(inp) inp.value='';
   const sd=document.getElementById('start-date');
@@ -1668,6 +1733,13 @@ function applyOp(op){
     case 'stock_select_set':
     case 'overlay_kline_open':
       if(Array.isArray(op.codes)) SELECTED=normalizeSelection(op.codes);
+      break;
+    case 'overlay_mode_set':
+      OVERLAY_MODE=op.value==='price'?'price':'norm';
+      if(KSTATE&&KSTATE.mode==='overlay'){
+        KSTATE.yMode=OVERLAY_MODE;
+        renderKlineTools(); drawKline();
+      }
       break;
     case 'range_reset':
       if(typeof op.key==='string') delete RANGE_EXT[op.key];
@@ -2679,7 +2751,8 @@ function openKlineOverlay(codes,yMode){
   if(!DATA) return;
   KSTATE=buildOverlayState(codes);
   if(!KSTATE){showToast('没有可叠加的有效股票',3000); return;}
-  if(yMode) KSTATE.yMode=yMode;
+  KSTATE.yMode=(yMode==='price'||yMode==='norm')?yMode:OVERLAY_MODE;
+  OVERLAY_MODE=KSTATE.yMode;
   if(KSTATE.truncated) showToast('最多叠加 '+STOCK_COLORS.length+' 只（颜色可区分上限），已取前 '+STOCK_COLORS.length+' 只',4200);
   document.getElementById('ktitle').textContent=KSTATE.title;
   document.getElementById('kinfo').textContent=KSTATE.infoText;
@@ -3578,6 +3651,8 @@ document.getElementById('ktools').addEventListener('click',e=>{
   if(e.target.id==='kmerge-toggle'&&KSTATE) toggleMerge(KSTATE.s.code);
   else if(e.target.id==='kymode'&&KSTATE){
     KSTATE.yMode=KSTATE.yMode==='norm'?'price':'norm';
+    OVERLAY_MODE=KSTATE.yMode;
+    pushOp({type:'overlay_mode_set', value:KSTATE.yMode});
     renderKlineTools(); drawKline();
   }
 });
@@ -3601,7 +3676,7 @@ document.getElementById('kstock-bar').addEventListener('change',e=>{
   const hit=selectionStock(key);
   if(hit&&!SELECTED.includes(hit.key)) SELECTED.push(hit.key);
   syncOverlayBtn(); pushOp({type:'stock_select_set',codes:SELECTED.slice()});
-  openKlineOverlay(SELECTED,KSTATE.mode==='overlay'?KSTATE.yMode:'norm');
+  openKlineOverlay(SELECTED,KSTATE.mode==='overlay'?KSTATE.yMode:OVERLAY_MODE);
 });
 document.getElementById('kstock-bar').addEventListener('click',e=>{
   const chip=e.target.closest('.kstock-chip');

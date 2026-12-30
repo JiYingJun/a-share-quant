@@ -1,6 +1,6 @@
 {
   "version": 2,
-  "description": "龙图腾看板操作记录：保存排序、标签、自定义标签、标签筛选、名称搜索词、起止日期、多期合并、延伸范围与缩放等当前状态及最近操作历史；关联记录文件后由看板自动写回，也可导出/导入；生成/更新看板时自动读取。",
+  "description": "龙图腾看板操作记录：保存排序、标签、自定义标签、标签筛选、名称搜索词、起止日期、多期合并与勾选合并方案、延伸范围、叠加K线勾选与纵轴口径、缩放等当前状态及最近操作历史；关联记录文件后由看板自动写回，也可导出/导入；生成/更新看板时自动读取。",
   "updated_at": null,
   "state": {
     "order": [],
@@ -10,8 +10,12 @@
     "name_filter": "",
     "start_date": null,
     "end_date": null,
+    "data_end": null,
     "merged": [],
+    "merge_plans": {},
     "range_ext": {},
+    "selected_stocks": [],
+    "overlay_mode": "norm",
     "zoom": 100
   },
   "history": []
