@@ -48,7 +48,7 @@ def default_record_state() -> dict:
             "name_filter": "", "start_date": None, "end_date": None,
             "data_end": None, "merged": [], "merge_plans": {},
             "range_ext": {}, "selected_stocks": [],
-            "overlay_mode": "norm", "zoom": 100}
+            "overlay_mode": "norm", "zoom": 100, "hide_st": False}
 
 
 def normalize_record_state(state) -> dict:
@@ -100,6 +100,7 @@ def normalize_record_state(state) -> dict:
                 out["selected_stocks"].append(key)
     if state.get("overlay_mode") == "price":
         out["overlay_mode"] = "price"
+    out["hide_st"] = bool(state.get("hide_st"))
     ext = state.get("range_ext")
     if isinstance(ext, dict):
         for key, val in ext.items():
@@ -217,6 +218,8 @@ def state_from_history(history: list) -> dict:
             val = op.get("value")
             if isinstance(val, (int, float)):
                 st["zoom"] = max(70, min(220, int(round(val / 5) * 5)))
+        elif t == "hide_st_set":
+            st["hide_st"] = bool(op.get("value"))
     return st
 
 
@@ -305,7 +308,7 @@ def fetch_names(codes: list[str]) -> dict[str, str]:
 # 更新日志：按新增顺序追加（最新一条在末尾），版本号采用日期版本 vYYYY.MM.DD.N，
 # 日期取改动完成当天，同一天内每新增一个功能点 N 递增；新的一天从 .1 重新开始。
 # 由 _validate_changelog() 在生成看板时校验，防止版本日期或序号错位。
-# 每条字段统一为：version / type（新增功能|功能优化|数据修复）/ title /
+# 每条字段统一为：version / type（新增功能|功能优化|双重修复）/ title /
 # desc（规则或说明，统一以「规则：」「说明：」开头）/ steps（操作步骤列表）。
 CHANGELOG = [
     {
@@ -330,7 +333,7 @@ CHANGELOG = [
     },
     {
         "version": "v2026.12.27.3",
-        "type": "数据修复",
+        "type": "双重修复",
         "title": "涨跌停判定修正与冻结列",
         "desc": "规则：涨跌停统一按涨跌停价半分钱容差判定；左右两侧列固定显示，不随日期列滚动。",
         "steps": [
@@ -392,7 +395,7 @@ CHANGELOG = [
     },
     {
         "version": "v2026.12.27.9",
-        "type": "数据修复",
+        "type": "双重修复",
         "title": "停牌数据修正",
         "desc": "规则：停牌日形态统一显示「停牌」；停牌日不计入最后信号后 5 个交易日保留计数；停牌日 OHLC 规整为停牌前最后有效收盘价。",
         "steps": [
@@ -546,7 +549,7 @@ CHANGELOG = [
     },
     {
         "version": "v2026.12.28.5",
-        "type": "数据修复",
+        "type": "双重修复",
         "title": "涨跌停价四舍五入修正",
         "desc": "规则：涨跌停价统一按分四舍五入（半入）计算，修正原银行家舍入在半分钱边界造成的漏判与误判（如超声电子 2026-07-13 前收 18.05、跌停价 16.245 应为 16.25，原按 16.24 判定未归类跌停）；主日线派生列、跟踪池与看板已按新口径全量重算。",
         "steps": [
@@ -556,7 +559,7 @@ CHANGELOG = [
     },
     {
         "version": "v2026.12.28.6",
-        "type": "功能优化",
+        "type": "双重修复",
         "title": "收盘后自动更新入口与环境修复",
         "desc": "规则：交易日 16:00 后自动补齐截止日日线、涨停原因、跟踪池与看板；重建损坏的 .venv（Python 3.12）与 requirements.txt，新增 auto_update.bat 单次执行入口与 auto_update_watch.bat 常驻监听入口（日志 data/auto_update.log），支持缺日补抓、单实例锁与失败重试（默认 10 分钟）。",
         "steps": [
@@ -587,7 +590,7 @@ CHANGELOG = [
     },
     {
         "version": "v2026.12.28.9",
-        "type": "功能优化",
+        "type": "双重修复",
         "title": "显示范围控制与终止日期修复",
         "desc": "规则：起始日期与终止日期改为「显示范围」控件，仅调整表格显示的日期列与区间，不改变股票与跟踪数据；修复原两个日期输入框互相设置 min/max 导致终止日期无法选择更早日期的问题，现在两者均可在数据全范围内独立选择。",
         "steps": [
@@ -630,7 +633,7 @@ CHANGELOG = [
     },
     {
         "version": "v2026.12.29.2",
-        "type": "功能优化",
+        "type": "双重修复",
         "title": "baostock 登录重试与降级前健康检查",
         "desc": "规则：baostock 登录失败时按退避间隔自动重试 3 次，并在登录后进行轻量交易日历探活，确认连接真正可用；全市场日线拉取异常或行数不足时清理旧 socket、重新登录并重试 2 次，确认 baostock 确实不可用后才降级到东财/腾讯补缺；登录与探活失败原因写入日志，不再静默吞掉。",
         "steps": [
@@ -641,7 +644,7 @@ CHANGELOG = [
     },
     {
         "version": "v2026.12.29.3",
-        "type": "功能优化",
+        "type": "双重修复",
         "title": "多期合并勾选交互与空档完整K线补齐",
         "desc": "规则：K线弹框内勾选合并期数时，勾选第 1 期仅作待选状态，不再弹出「至少勾选 2 期」提示；勾选 2 期及以上即合并，表格中合并为同一行，后续通过同一组期数多选框取消勾选即可拆分。合并后各期之间断开跟踪的空档交易日统一补齐完整日线K线（开高低收、成交量、均线）一并显示，不再仅显示形态圆点或跳过空档。",
         "steps": [
@@ -662,12 +665,43 @@ CHANGELOG = [
     },
     {
         "version": "v2026.12.30.1",
-        "type": "功能优化",
+        "type": "双重修复",
         "title": "操作记录补全合并方案、叠加勾选与叠加图口径",
         "desc": "规则：操作记录状态快照与操作历史补充保存多期勾选合并方案（merge_plans）、叠加K线勾选股票（selected_stocks）、叠加图纵轴口径相对超额/原始价格（overlay_mode）及数据末日标记（data_end）；修复生成/更新看板读取并规范化操作记录时丢失合并方案与叠加勾选、以及由纯历史重放时缺少对应当前操作的问题。",
         "steps": [
             "在K线弹框勾选合并期数、在列表勾选叠加股票、切换叠加图「相对超额(%)」/「原始价格」后，均会写入状态快照与操作历史，并随关联记录文件自动写回 dashboard/操作记录.json。",
             "运行更新或重新生成看板后，合并方案、叠加勾选与叠加口径保持生效；换电脑或导入记录文件后同样恢复。",
+        ],
+    },
+    {
+        "version": "v2026.12.30.2",
+        "type": "新增功能",
+        "title": "ST 股一键隐藏与入池时累计涨跌幅默认排序",
+        "desc": "规则：新增主板工具栏「隐藏 ST」一键开关，按最新交易日日线 isST 标记（名称含 ST 兜底）隐藏或显示所有 ST/*ST 个股；个股默认排序改为先按入池日（pool_entry_date）升序，同一入池日内按入池时累计涨跌幅（首个触板日前收 → 入池日收盘，entry_cum_pct）从大到小，入池后涨跌幅不影响默认排序；自定义拖动排序仍优先。",
+        "steps": [
+            "点击工具栏「隐藏 ST」即可隐藏最新交易日判定为 ST 的个股，按钮高亮并变为「显示 ST」，再次点击恢复显示；该状态写入操作记录并随更新/导入恢复。",
+            "未手动拖动排序时，主表默认按入池日升序排列，同一入池日按入池时累计涨跌幅从大到小排列。",
+            "点击「重置排序」可清除自定义拖动排序，恢复默认的入池日+入池时涨跌幅排序。",
+        ],
+    },
+    {
+        "version": "v2026.12.30.3",
+        "type": "双重修复",
+        "title": "十字星误判修正为小阳/小阴",
+        "desc": "规则：实体分级中开收不相等（价差超过半分钱）不再判为十字星，按实体幅度 <3% 判为小阳/小阴（3-7% 中、>=7% 长仍按方向），仅开收相等（半分钱容差）或一字/T字/倒T字才判十字星；全量重算跟踪池逐日形态描述，修正古汉医药 2026-12-30（开 8.05、收 8.07 涨停）等被误判为十字星的记录为小阳/小阴。",
+        "steps": [
+            "无需操作，更新或重新生成看板后，跟踪池所有周期的形态描述均按新口径显示。",
+            "例如古汉医药 2026-12-30 显示为「巨量小阳」、2025-07-23 显示为「缩量小阴」，不再显示十字星。",
+        ],
+    },
+    {
+        "version": "v2026.12.30.4",
+        "type": "双重修复",
+        "title": "历史涨停原因全量补齐",
+        "desc": "规则：按交易日回补同花顺强势股题材归因与涨停池（2026 年起）数据到 data/limit_reasons，覆盖跟踪池全部 550 个交易日并重算汇总 CSV；表格内收盘涨停及曾涨停单元格挂接涨停原因弹窗，后续每日更新自动合并同花顺与涨停池两个来源；公开数据源无原因记录的少数曾涨停（炸板）与跌停日不显示原因弹窗。",
+        "steps": [
+            "打开看板，涨停或曾涨停单元格带虚线下划线，悬停或点击可查看涨停原因与连板、炸板、涨停统计及涨幅。",
+            "历史交易日的涨停原因已全部回补，无需额外操作；每日更新后最新交易日原因自动补齐。",
         ],
     },
 ]
@@ -729,6 +763,12 @@ def build_payload(args: argparse.Namespace) -> dict:
     dates = sorted(df["date"].unique())
     if not dates:
         raise RuntimeError(f"{start} 至 {end} 无日线数据")
+    # ST 判定（最新交易日为准）：取每只股票最新一条日线的 isST 标记
+    st_latest: dict[str, bool] = {}
+    if "isST" in df.columns and not df.empty:
+        last_isst = df.sort_values("date").groupby("code")["isST"].last()
+        st_latest = {str(c): str(v).strip() in ("1", "1.0")
+                     for c, v in last_isst.items()}
 
     summary_path = args.tracking_root / "tracking_summary.parquet"
     if not summary_path.exists():
@@ -799,6 +839,24 @@ def build_payload(args: argparse.Namespace) -> dict:
         if not fp.exists():
             continue
         seg = pd.read_parquet(fp)
+        # 入池时累计涨跌幅：首个触板日前收 → 入池日（第2次触板日）收盘，入池时定格，之后涨跌不再改变默认排序
+        pe_date = str(s.get("pool_entry_date") or s["entry_date"])[:10]
+        entry_cum = None
+        try:
+            seg_dates = pd.to_datetime(seg["date"]).dt.strftime("%Y-%m-%d")
+            hit = seg[seg_dates == pe_date]
+            if not hit.empty and "cum_pct_from_entry_prev" in seg.columns:
+                entry_cum = _num(hit.iloc[0]["cum_pct_from_entry_prev"])
+        except Exception:
+            entry_cum = None
+        if entry_cum is None:
+            g_pe = full_by_code.get(code)
+            idx = (pos_by_code.get(code) or {}).get(pe_date)
+            prev_c = _num(s.get("entry_prev_close"))
+            if g_pe is not None and idx is not None and prev_c:
+                c_pe = _num(g_pe.at[idx, "close"])
+                if c_pe:
+                    entry_cum = round((c_pe / prev_c - 1) * 100, 3)
         days = {}
         for _, r in seg.iterrows():
             d = str(r["date"])[:10]
@@ -853,6 +911,7 @@ def build_payload(args: argparse.Namespace) -> dict:
             "exit_date": str(s["exit_date"])[:10],
             "last_signal_date": str(s.get("last_signal_date") or s["entry_date"])[:10],
             "entry_prev_close": _num(s.get("entry_prev_close")),
+            "entry_cum_pct": entry_cum,
             "final_cum_pct": _num(s.get("final_cum_pct")),
             "max_cum_pct": _num(s.get("max_cum_pct")),
             "min_cum_pct": _num(s.get("min_cum_pct")),
@@ -966,12 +1025,24 @@ def build_payload(args: argparse.Namespace) -> dict:
     if not records:
         raise RuntimeError("没有可展示的跟踪明细，请检查 tracking_pool/by_code")
 
-    # 个股按入池日（最早跟踪周期的 pool_entry_date）升序，同日按代码
-    codes = sorted(records, key=lambda c: (min(x.get("pool_entry_date") or x["entry_date"]
-                                               for x in records[c]["cycles"]), c))
+    # 个股默认排序：入池日（最早跟踪周期的 pool_entry_date）升序，
+    # 同一入池日内按入池时累计涨跌幅（entry_cum_pct）从大到小，再按代码
+    def _code_sort_key(c):
+        cycles = records[c]["cycles"]
+        d = min(x.get("pool_entry_date") or x["entry_date"] for x in cycles)
+        vals = [x.get("entry_cum_pct") for x in cycles
+                if (x.get("pool_entry_date") or x["entry_date"]) == d
+                and x.get("entry_cum_pct") is not None]
+        best = max(vals) if vals else None
+        return (d, -(best if best is not None else -1e18), c)
+
+    codes = sorted(records, key=_code_sort_key)
     names = {} if args.no_name else fetch_names(codes)
     for code in codes:
-        records[code]["name"] = names.get(code, code)
+        nm = names.get(code, code)
+        records[code]["name"] = nm
+        # ST 判定（最新交易日为准）：优先日线 isST 标记，名称含 ST 作兜底
+        records[code]["is_st"] = bool(st_latest.get(code)) or ("ST" in str(nm).upper())
     stocks = [records[c] for c in codes]
 
     return {
@@ -1281,6 +1352,10 @@ header h1::before{
 #koverlay-btn.active{background:#1d7a4f;border-color:#1d7a4f;color:#fff}
 #koverlay-btn:hover{border-color:#5fa77a;background:#e2f4e9}
 #koverlay-btn.active:hover{background:#186a44;color:#fff}
+#st-toggle{background:#fdf3e7;border-color:#e0b07a;color:#8a4b0f;font-weight:600}
+#st-toggle.active{background:#b45309;border-color:#b45309;color:#fff}
+#st-toggle:hover{border-color:#d69a52;background:#fbe8d3}
+#st-toggle.active:hover{background:#97440a;color:#fff}
 .wrap{flex:1 1 auto;min-height:0;overflow:auto;max-height:none;padding:0 0 34px;background:#f5f7fa}
 .wrap::-webkit-scrollbar,.hscroll::-webkit-scrollbar,.clbody::-webkit-scrollbar{height:12px;width:12px}
 .wrap::-webkit-scrollbar-track,.hscroll::-webkit-scrollbar-track,.clbody::-webkit-scrollbar-track{background:#e8eef5}
@@ -1408,7 +1483,8 @@ td.blank{background:#fbfdff!important}
     <button id="zoom-in" title="放大">＋</button>
     <button id="zoom-reset">重置</button>
     <button id="koverlay-btn" title="按勾选顺序叠加所选股票的K线（第一只为相对超额基准）">叠加K线 (0)</button>
-    <button id="order-reset" title="清除自定义排序，恢复按起始日期排序">重置排序</button>
+    <button id="st-toggle" title="一键隐藏所有 ST 股（按最新交易日判定）">隐藏 ST</button>
+    <button id="order-reset" title="清除自定义排序，恢复默认排序（入池日升序，同一入池日按入池时累计涨跌幅从大到小）">重置排序</button>
     <button id="record-link" title="关联 dashboard/操作记录.json，之后每次操作自动写回该文件（需 Chrome/Edge）">关联记录文件</button>
     <button id="record-export" title="下载操作记录.json，可用于备份或放到 dashboard/ 目录">导出记录</button>
     <button id="record-import" title="选择操作记录文件并应用其中全部设置">导入记录</button>
@@ -1469,7 +1545,7 @@ const RECORD_FS_DB='longtutu_record_fs_v1';
 const RECORD_HISTORY_LIMIT=300;
 const RECORD_DEFAULT_DESC='龙图腾看板操作记录：保存排序、标签、自定义标签、标签筛选、搜索词、起止日期、多期合并与勾选合并方案、延伸范围、叠加K线勾选与纵轴口径、缩放等当前状态及最近操作历史；关联记录文件后由看板自动写回，也可导出/导入；生成/更新看板时自动读取。';
 let OP_HISTORY=[], REPLAYING=false;
-let MERGED=[], RANGE_EXT={}, MERGE_PLANS={}, OVERLAY_MODE='norm';
+let MERGED=[], RANGE_EXT={}, MERGE_PLANS={}, OVERLAY_MODE='norm', HIDE_ST=false;
 let CURRENT_RECORD=null, FILE_HANDLE=null, FILE_PERMISSION='none';
 let FILE_SAVE_TIMER=null, LAST_SAVE_ISO=null, LAST_FILE_SAVE_ISO=null;
 const WD=['日','一','二','三','四','五','六'];
@@ -1512,7 +1588,7 @@ function normalizeStringList(arr){
 }
 function defaultState(){
   return {order:[],tags:{},custom_tags:[],tag_filter:[],name_filter:'',start_date:null,end_date:null,data_end:null,
-          merged:[],merge_plans:{},range_ext:{},zoom:100,selected_stocks:[],overlay_mode:'norm'};
+          merged:[],merge_plans:{},range_ext:{},zoom:100,selected_stocks:[],overlay_mode:'norm',hide_st:false};
 }
 function normalizeRangeExt(v){
   const out={};
@@ -1586,6 +1662,7 @@ function normalizeState(s){
   out.range_ext=normalizeRangeExt(s.range_ext);
   out.selected_stocks=normalizeSelection(s.selected_stocks);
   out.overlay_mode=s.overlay_mode==='price'?'price':'norm';
+  out.hide_st=!!s.hide_st;
   const z=Number(s.zoom);
   out.zoom=(Number.isFinite(z)&&z>0)?Math.max(70,Math.min(220,Math.round(z/5)*5)):100;
   return out;
@@ -1610,7 +1687,8 @@ function meaningfulState(s){
     s.tag_filter.length||s.name_filter||Number(s.zoom)!==100||sd||de||
     s.merged.length||Object.keys(s.merge_plans||{}).length||
     Object.keys(s.range_ext||{}).length||
-    (s.selected_stocks&&s.selected_stocks.length)||(s.overlay_mode&&s.overlay_mode!=='norm'));
+    (s.selected_stocks&&s.selected_stocks.length)||(s.overlay_mode&&s.overlay_mode!=='norm')||
+    !!s.hide_st);
 }
 function collectState(){
   const inp=document.getElementById('filter');
@@ -1631,6 +1709,7 @@ function collectState(){
     range_ext:RANGE_EXT,
     selected_stocks:SELECTED.slice(),
     overlay_mode:OVERLAY_MODE,
+    hide_st:HIDE_ST,
     zoom:zm?Number(zm.value):100
   });
 }
@@ -1650,6 +1729,8 @@ function applyState(raw){
   RANGE_EXT=normalizeRangeExt(s.range_ext);
   SELECTED=normalizeSelection(s.selected_stocks);
   OVERLAY_MODE=s.overlay_mode==='price'?'price':'norm';
+  HIDE_ST=!!s.hide_st;
+  syncStToggle();
   if(KSTATE&&KSTATE.mode==='overlay'){
     KSTATE.yMode=OVERLAY_MODE;
     renderKlineTools(); drawKline();
@@ -1670,7 +1751,8 @@ function applyState(raw){
 }
 function resetStateFromDefaults(){
   CUSTOM_ORDER=[]; TAGS={}; CUSTOM_TAGS=[]; TAG_FILTER=[];
-  MERGED=[]; MERGE_PLANS={}; RANGE_EXT={}; SELECTED=[]; OVERLAY_MODE='norm';
+  MERGED=[]; MERGE_PLANS={}; RANGE_EXT={}; SELECTED=[]; OVERLAY_MODE='norm'; HIDE_ST=false;
+  syncStToggle();
   syncOverlayBtn();
   const inp=document.getElementById('filter'); if(inp) inp.value='';
   const sd=document.getElementById('start-date');
@@ -1745,6 +1827,7 @@ function applyOp(op){
       if(typeof op.key==='string') delete RANGE_EXT[op.key];
       break;
     case 'zoom_set': if(typeof op.value==='number') setZoom(op.value); break;
+    case 'hide_st_set': HIDE_ST=!!op.value; syncStToggle(); break;
   }
 }
 function stateFromHistory(arr){
@@ -2213,6 +2296,16 @@ function selCheckbox(s,poolId){
     '" data-sel-pool="'+poolId+'" data-sel-key="'+esc(s.code+'|'+poolId)+'"'+
     (on?' checked':'')+' title="勾选该期参与多股K线叠加（只叠加所选当期，按勾选顺序）">';
 }
+// ST 判定：最新交易日 isST 标记，名称含 ST 兜底
+function isStStock(s){
+  return !!(s&&(s.is_st||/ST/i.test(String(s.name||''))));
+}
+function syncStToggle(){
+  const b=document.getElementById('st-toggle'); if(!b) return;
+  b.textContent=HIDE_ST?'显示 ST':'隐藏 ST';
+  b.classList.toggle('active',HIDE_ST);
+  b.title=HIDE_ST?'当前已隐藏所有 ST 股，点击恢复显示':'一键隐藏所有 ST 股（按最新交易日判定）';
+}
 
 function render(){
   const wrap=document.getElementById('wrap');
@@ -2222,7 +2315,8 @@ function render(){
   const start=sd.value, end=ed.value;
   const kw=(document.getElementById('filter').value||'').trim().toLowerCase();
   const tfPass=tag=>TAG_FILTER.length?TAG_FILTER.includes(tag):tag!=='跟风';
-  const shown=stocks.filter(s=>!kw||s.name.toLowerCase().includes(kw)||s.code.toLowerCase().includes(kw));
+  const shown=stocks.filter(s=>(!kw||s.name.toLowerCase().includes(kw)||s.code.toLowerCase().includes(kw)) &&
+    !(HIDE_ST&&isStStock(s)));
   // 周期按起止日期隐藏：出池日早于起始日或入池日晚于终止日的周期不显示
   const rows=[];
   shown.forEach(s=>{
@@ -2234,7 +2328,8 @@ function render(){
       const cycleTag=TAGS[key]||'';
       // 未选择标签筛选时自动隐藏「跟风」；选择后按 OR 规则匹配所选标签
       if(!tfPass(cycleTag)) return;
-      inc.push({s,c,key,cycleTag,entry_date:c.entry_date,sort_date:c.pool_entry_date||c.entry_date,pool_id:c.pool_id});
+      inc.push({s,c,key,cycleTag,entry_date:c.entry_date,sort_date:c.pool_entry_date||c.entry_date,
+                sort_pct:c.entry_cum_pct,pool_id:c.pool_id});
     });
     if(!inc.length) return;
     const plan=mergeInfo(s);
@@ -2243,15 +2338,21 @@ function render(){
       const rep=picked.slice().sort((a,b)=>a.c.entry_date.localeCompare(b.c.entry_date)||
         (a.c.pool_id-b.c.pool_id))[0];
       rows.push({kind:'merged',s,items:picked,plan,key:rep.key,
-                 entry_date:rep.c.entry_date,sort_date:rep.c.pool_entry_date||rep.c.entry_date,pool_id:rep.c.pool_id});
+                 entry_date:rep.c.entry_date,sort_date:rep.c.pool_entry_date||rep.c.entry_date,
+                 sort_pct:rep.c.entry_cum_pct,pool_id:rep.c.pool_id});
     }
     inc.forEach(it=>{
       if(!picked.some(x=>x.key===it.key)) rows.push(Object.assign({kind:'cycle'},it));
     });
   });
   const rank={}; CUSTOM_ORDER.forEach((k,i)=>{rank[k]=i;});
+  // 默认排序：入池日升序；同一入池日按入池时累计涨跌幅从大到小（入池后涨跌不影响排序）
+  const sortPct=r=>{
+    const v=r.sort_pct;
+    return (v===null||v===undefined||Number.isNaN(Number(v)))?-Infinity:Number(v);
+  };
   const defSort=(a,b)=>(a.sort_date||a.entry_date).localeCompare(b.sort_date||b.entry_date) ||
-    a.s.code.localeCompare(b.s.code) || (a.pool_id-b.pool_id);
+    (sortPct(b)-sortPct(a)) || a.s.code.localeCompare(b.s.code) || (a.pool_id-b.pool_id);
   rows.sort((a,b)=>{
     const ra=rank[a.key], rb=rank[b.key];
     if(ra!==undefined && rb!==undefined) return ra-rb;
@@ -2275,7 +2376,8 @@ function render(){
   head.push('<th class="col-total">自首个涨停起累计涨跌幅<br><small style="font-weight:400;color:#b9c8d8">（至最后在池交易日）</small></th></tr></thead><tbody>');
   const body=[];
   if(!rows.length){
-    body.push('<tr><td id="msg" colspan="'+(dates.length+2)+'">没有匹配的股票（可调整名称搜索，或点击表头「标签筛选」修改/清空筛选）</td></tr>');
+    body.push('<tr><td id="msg" colspan="'+(dates.length+2)+'">没有匹配的股票（可调整名称搜索、点击表头「标签筛选」修改/清空筛选'+
+      (HIDE_ST?'，或点击工具栏「显示 ST」恢复 ST 股':'')+'）</td></tr>');
   }
   rows.forEach(row=>{
     const s=row.s;
@@ -3624,6 +3726,13 @@ document.addEventListener('mousedown',e=>{
 document.addEventListener('mousedown',onNameMouseDown);
 document.addEventListener('mousemove',onDocMouseMove);
 document.addEventListener('mouseup',onDocMouseUp);
+document.getElementById('st-toggle').addEventListener('click',()=>{
+  if(!DATA) return;
+  HIDE_ST=!HIDE_ST;
+  syncStToggle();
+  pushOp({type:'hide_st_set', value:HIDE_ST});
+  render();
+});
 document.getElementById('order-reset').addEventListener('click',()=>{
   if(!DATA) return;
   CUSTOM_ORDER=[];

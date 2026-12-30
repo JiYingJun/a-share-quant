@@ -592,13 +592,14 @@ def update_limit_reasons(check_dates: list[str], reporter,
         if i > 1:
             time.sleep(0.3)
         ths = flr.fetch_ths(d, 3)
+        pool = flr.fetch_ths_pool(d, 3)
         em = flr.fetch_em(d, 3)
-        payload = flr.merge_day(d, ths, em)
+        payload = flr.merge_day(d, ths, em, pool)
         (REASONS_DIR / f"{d}.json").write_text(
             json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
         written.append(d)
         reporter(pct0 + (pct1 - pct0) * i / len(todo),
-                 "涨停原因", f"{d} 完成：同花顺 {payload['ths_count']}、东财 {payload['em_count']}")
+                 "涨停原因", f"{d} 完成：同花顺 {payload['ths_count']}、涨停池 {payload.get('ths_pool_count', 0)}、东财 {payload['em_count']}")
     _rebuild_reasons_summary()
     return written
 

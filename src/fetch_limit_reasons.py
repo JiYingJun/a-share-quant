@@ -32,6 +32,8 @@ DEFAULT_START_DATE = "2026-12-01"
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
       "Chrome/117.0.0.0 Safari/537.36")
 EM_URL = "https://push2ex.eastmoney.com/getTopicZTPool"
+THS_POOL_URL = "https://data.10jqka.com.cn/dataapi/limit_up/limit_up_pool"
+THS_POOL_START = "2026-01-01"
 EM_PARAMS = {
     "ut": "7eea3edcaed734bea9cbfc24409ed989",
     "dpt": "wz.ztzt",
@@ -106,6 +108,55 @@ def fetch_ths(trade_date: str, retries: int) -> dict[str, dict]:
     return out
 
 
+def fetch_ths_pool(trade_date: str, retries: int) -> dict[str, dict]:
+    """同花顺涨停池（支持 2026 年起历史日期）：含涨停原因 reason_type、连板等。"""
+    if trade_date < THS_POOL_START:
+        return {}
+    params = {
+        "page": 1, "limit": 200,
+        "field": "199112,10,9001,330323,330324,330325,9002,330329,133971,133970,1968584,3475914,9003,330326,330327,330328,330330,330331,330332,9004",
+        "filter": "HS,GEM2STAR", "order_field": "330324", "order_type": "0",
+        "date": trade_date.replace("-", ""),
+    }
+    headers = {"User-Agent": UA, "Referer": "https://data.10jqka.com.cn/"}
+    out: dict[str, dict] = {}
+    for page in range(1, 11):
+        p = dict(params, page=page)
+        data = None
+        for attempt in range(1, retries + 1):
+            try:
+                r = requests.get(THS_POOL_URL, params=p, headers=headers, timeout=12)
+                if r.ok and r.text.strip().startswith("{"):
+                    data = r.json()
+                    break
+            except Exception:
+                pass
+            if attempt < retries:
+                time.sleep(1.5 * attempt)
+        if not data or data.get("status_code", 0) != 0:
+            break
+        info = (data.get("data") or {}).get("info") or []
+        if not info:
+            break
+        for row in info:
+            code = to_std_code(row.get("code", ""))
+            if not code:
+                continue
+            reason = str(row.get("reason_type") or "").strip()
+            out[code] = {
+                "name": str(row.get("name") or "").strip(),
+                "reason": reason,
+                "zhangfu": row.get("change_rate"),
+                "huanshou": row.get("turnover_rate"),
+                "high_days": str(row.get("high_days") or "").strip(),
+            }
+        pg = (data.get("data") or {}).get("page") or {}
+        total = int(pg.get("total") or 0)
+        if total <= 0 or page * int(params["limit"]) >= total:
+            break
+    return out
+
+
 def fetch_em(trade_date: str, retries: int) -> dict[str, dict]:
     """东财涨停池：行业板块、连板数、炸板次数、涨停统计。"""
     params = dict(EM_PARAMS, date=trade_date.replace("-", ""))
@@ -136,30 +187,38 @@ def limit_up_dates(df: pd.DataFrame, start: str, end: str) -> list[str]:
     return sorted(d.loc[hit, "date"].astype(str).unique())
 
 
-def merge_day(trade_date: str, ths: dict[str, dict], em: dict[str, dict]) -> dict:
+def merge_day(trade_date: str, ths: dict[str, dict], em: dict[str, dict],
+              pool: dict[str, dict] | None = None) -> dict:
+    pool = pool or {}
     items: dict[str, dict] = {}
-    for code in sorted(set(ths) | set(em)):
+    for code in sorted(set(ths) | set(em) | set(pool)):
         t = ths.get(code, {})
         e = em.get(code, {})
+        p = pool.get(code, {})
         src = []
         if t:
             src.append("ths")
+        if p:
+            src.append("ths_pool")
         if e:
             src.append("em")
         items[code] = {
-            "name": t.get("name") or e.get("name") or "",
-            "reason": t.get("reason") or "",
+            "name": t.get("name") or p.get("name") or e.get("name") or "",
+            "reason": t.get("reason") or p.get("reason") or "",
             "hybk": e.get("hybk") or "",
             "lbc": e.get("lbc"),
             "zbc": e.get("zbc"),
             "zttj_days": e.get("zttj_days"),
             "zttj_ct": e.get("zttj_ct"),
-            "zhangfu": t.get("zhangfu") if t.get("zhangfu") is not None else e.get("zdp"),
+            "zhangfu": (t.get("zhangfu") if t.get("zhangfu") is not None
+                        else (e.get("zdp") if e.get("zdp") is not None
+                              else p.get("zhangfu"))),
             "sources": src,
         }
     return {
         "date": trade_date,
         "ths_count": len(ths),
+        "ths_pool_count": len(pool),
         "em_count": len(em),
         "items": items,
     }
@@ -188,11 +247,12 @@ def main() -> None:
             if i > 1:
                 time.sleep(args.min_interval)
             ths = fetch_ths(d, args.max_retries)
+            pool = fetch_ths_pool(d, args.max_retries)
             em = fetch_em(d, args.max_retries)
-            payload = merge_day(d, ths, em)
+            payload = merge_day(d, ths, em, pool)
             fp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
         items = payload["items"]
-        print(f"[{i}/{len(dates)}] {d}: 同花顺 {payload['ths_count']}、东财 {payload['em_count']}、合并 {len(items)}")
+        print(f"[{i}/{len(dates)}] {d}: 同花顺 {payload['ths_count']}、涨停池 {payload.get('ths_pool_count', 0)}、东财 {payload['em_count']}、合并 {len(items)}", flush=True)
         for code, v in items.items():
             all_rows.append({
                 "date": d, "code": code, "name": v["name"], "reason": v["reason"],
