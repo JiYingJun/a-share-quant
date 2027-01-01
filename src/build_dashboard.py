@@ -25,12 +25,18 @@ try:
     from .build_cycles import add_flag_columns
     from .kline_color import HEX, FG, BOLD, color_of
     from .kline_desc import describe
+    from .build_sentiment import (build_sentiment, write_sentiment_js, load_names,
+                                  build_mini_klines, write_kline_chunks,
+                                  build_index_klines, write_index_kline_js)
 except ImportError:
     from build_index import PROJECT_ROOT, limit_prices, load_daily, locate_input
     from master_store import read_master
     from build_cycles import add_flag_columns
     from kline_color import HEX, FG, BOLD, color_of
     from kline_desc import describe
+    from build_sentiment import (build_sentiment, write_sentiment_js, load_names,
+                                 build_mini_klines, write_kline_chunks,
+                                 build_index_klines, write_index_kline_js)
 
 DEFAULT_OUTPUT_DIR = PROJECT_ROOT / "dashboard"
 DEFAULT_TRACKING_ROOT = PROJECT_ROOT / "data" / "tracking_pool"
@@ -676,10 +682,10 @@ CHANGELOG = [
     {
         "version": "v2026.12.30.2",
         "type": "新增功能",
-        "title": "ST 股一键隐藏与入池时累计涨跌幅默认排序",
-        "desc": "规则：新增主板工具栏「隐藏 ST」一键开关，按最新交易日日线 isST 标记（名称含 ST 兜底）隐藏或显示所有 ST/*ST 个股；个股默认排序改为先按入池日（pool_entry_date）升序，同一入池日内按入池时累计涨跌幅（首个触板日前收 → 入池日收盘，entry_cum_pct）从大到小，入池后涨跌幅不影响默认排序；自定义拖动排序仍优先。",
+        "title": "ST/退市股一键隐藏与入池时累计涨跌幅默认排序",
+        "desc": "规则：新增主板工具栏「隐藏 ST/退市」一键开关，按最新交易日日线 isST 标记（名称含 ST 兜底）及名称含「退」（退市整理期「XXX退」与已退市「退市XXX」）隐藏或显示所有 ST/*ST 与退市个股；个股默认排序改为先按入池日（pool_entry_date）升序，同一入池日内按入池时累计涨跌幅（首个触板日前收 → 入池日收盘，entry_cum_pct）从大到小，入池后涨跌幅不影响默认排序；自定义拖动排序仍优先。",
         "steps": [
-            "点击工具栏「隐藏 ST」即可隐藏最新交易日判定为 ST 的个股，按钮高亮并变为「显示 ST」，再次点击恢复显示；该状态写入操作记录并随更新/导入恢复。",
+            "点击工具栏「隐藏 ST/退市」即可隐藏最新交易日判定为 ST 或退市的个股，按钮高亮并变为「显示 ST/退市」，再次点击恢复显示；该状态写入操作记录并随更新/导入恢复，主表与「在池股票」小窗图片同步生效。",
             "未手动拖动排序时，主表默认按入池日升序排列，同一入池日按入池时累计涨跌幅从大到小排列。",
             "点击「重置排序」可清除自定义拖动排序，恢复默认的入池日+入池时涨跌幅排序。",
         ],
@@ -702,6 +708,94 @@ CHANGELOG = [
         "steps": [
             "打开看板，涨停或曾涨停单元格带虚线下划线，悬停或点击可查看涨停原因与连板、炸板、涨停统计及涨幅。",
             "历史交易日的涨停原因已全部回补，无需额外操作；每日更新后最新交易日原因自动补齐。",
+        ],
+    },
+    {
+        "version": "v2026.12.30.5",
+        "type": "新增功能",
+        "title": "在池股票名称图片弹窗与复制",
+        "desc": "规则：主表工具栏新增「在池股票 (N)」按钮，点击弹出小窗口展示最新日期仍在跟踪池所有股票名称的图片（图片条目为 6 位数字代码 + 名称，例如「600881 亚泰集团」；按默认入池日升序、同一入池日按入池时累计涨跌幅降序排列，多列排版）；名单仅跟随「隐藏 ST/退市」开关，不受名称搜索、标签筛选与显示范围影响；支持复制图片、下载 PNG 与复制名称文本（文本仅名称、不含代码）。",
+        "steps": [
+            "点击工具栏「在池股票 (N)」弹出名称图片窗口，按钮上的 N 为当前口径下的在池股票数量。",
+            "点击「复制图片」可将名单图片直接粘贴到聊天窗口或文档；「下载图片」保存为 PNG；「复制文本」粘贴为每行一个股票名称（仅名称，不含代码）。",
+            "打开「隐藏 ST/退市」时图片名单与数量同步排除最新交易日 ST/退市股，点击空白处、关闭按钮或按 Esc 关闭窗口。",
+        ],
+    },
+    {
+        "version": "v2026.12.30.6",
+        "type": "新增功能",
+        "title": "在池股票图片拆分为正反馈池/负反馈池两张图片",
+        "desc": "规则：在池股票小窗将正反馈池与负反馈池拆成两张独立图片，图片条目均为「6 位数字代码 + 名称」（例如「600881 亚泰集团」）。正反馈池图片为当前跟踪周期内最近一次触板（涨停/跌停，含盘中触及）以收盘涨停封板的个股；负反馈池图片为最近一次触板为收盘跌停、盘中曾跌停或盘中曾涨停但未封板（炸板）的个股；两池互斥且覆盖全部在池股，均沿用默认排序并跟随「隐藏 ST/退市」开关；每张图片各自提供「复制图片」「下载图片」，底部保留「复制文本」按两池分段输出仅名称清单。",
+        "steps": [
+            "点击「在池股票 (N)」弹出小窗：上方为红字标题的正反馈池图片，下方为绿字标题的负反馈池图片，各自按多列排版展示「代码 + 名称」清单。",
+            "每张图片旁各有「复制图片」「下载图片」，可分别粘贴到聊天窗口/文档或保存为 PNG（文件名含池名）；「复制文本」按「正反馈池/负反馈池」分段输出仅名称清单（不含代码）。",
+        ],
+    },
+    {
+        "version": "v2026.12.30.7",
+        "type": "功能优化",
+        "title": "月份跳转同时调整显示起止日期为该月份",
+        "desc": "规则：点击工具栏「月份 ▾」选择某个月后，显示范围的起始日期与终止日期同时跳转到该月首个与最后一个交易日（受 16:00 截止规则约束），不再仅调整起始日期；起止日期变更均写入操作记录，自定义拖动排序与标签等其他状态不受影响。",
+        "steps": [
+            "点击「月份 ▾」并在弹出网格中选择月份，主表立即只显示该月交易日。",
+            "如需恢复更宽区间，可再手动调整「显示范围」的起始/终止日期或使用「近30日」「本月」快捷按钮。",
+        ],
+    },
+    {
+        "version": "v2026.12.31.1",
+        "type": "新增功能",
+        "title": "点击日期弹出每日短线情绪面板（12月调试版）",
+        "desc": "规则：点击主表表头任一日期列时，表格整体下移并在表格上方固定展开该日期的「每日短线情绪」面板，再次收起后恢复；切换显示范围时面板保持展开并跟随范围末日，点击其他日期列则跟随所选日期。数据以通达信官方板块指数日线为主（上证 000001、全A等权 880008、平均股价 880003、昨日涨停 880863、昨日连板 880812、最近多板 880785、昨曾涨停 880874、昨日断板 880963、近期新高 880865、涨跌家数 880005、涨跌停家数 880006、全A成交额 880001），两融余额/大盘流通市值/两融占比取自东财两融历史汇总（通达信官方日线包不含绝对值，T+1 公布顺延），最高连板、当日大幅回撤数、在池正/负反馈数量及个股明细由本地日线与跟踪周期计算；先回补 2026 年 12 月交易日用于调试，每项指标附近 20 日迷你走势，点击卡片展开当日个股明细。",
+        "steps": [
+            "点击表头任意日期，表格下移并展开该日情绪面板，含量能、指数、情绪指数、涨跌停与广度、在池及资金四组指标卡片与近 20 日迷你走势。",
+            "点击「涨停家数」「跌停家数」「昨曾涨停」「大幅回撤」「近期新高」「在池正/负反馈」等卡片，可在面板内展开当日个股明细（名称、代码、涨跌幅）。",
+            "切换显示范围或月份跳转时面板保持展开并跟随范围末日；点「收起」关闭面板，表格回到原位。",
+        ],
+    },
+    {
+        "version": "v2027.01.01.1",
+        "type": "新增功能",
+        "title": "点击情绪面板个股明细弹出小窗口 K 线",
+        "desc": "规则：点击情绪面板个股明细中的任一名称时，弹出可拖动、可关闭的独立浮动小窗口 K 线，覆盖在情绪面板上方，不遮挡其余指标与明细；小窗以该明细所属日期为中心显示最多 60 根完整日线（开高低收、成交量、涨跌幅与 MA5/10/20），红涨绿跌，悬停显示当日日线详情；覆盖明细涉及的全部个股（含不在跟踪池的个股），日线按股票分块外置到 data/kline_*.js，双击 HTML 离线可用，不再要求个股必须已进入跟踪池。",
+        "steps": [
+            "点击表头日期展开情绪面板，点击指标卡片展开当日个股明细。",
+            "点击明细中的任一股票名称即弹出浮动小窗 K 线，可拖动标题栏调整位置，悬停查看日线详情，点「✕」或按 Esc 关闭。",
+            "再次点击其他明细名称时小窗直接切换到对应个股与日期，不重复叠加窗口。",
+        ],
+    },
+    {
+        "version": "v2027.01.01.2",
+        "type": "功能优化",
+        "title": "情绪看板改为按日期列对齐的冻结表格与指数K线联动",
+        "desc": "规则：每日短线情绪面板紧贴在表头日期行下方展开并冻结在上方，按日期横向排列成表格，同一天的全部指标只显示在同一列里，日期列宽与主表一致并随横向滚动同步跟随，指标名列固定在左侧；去掉近 20 日迷你走势，改为 22 项指标逐行展示；点击 12 个通达信官方指数对应项（上证指数、平均股价、全A等权、昨日涨停、昨日连板、最近多板、昨曾涨停、昨日断板、近期新高、上涨/下跌家数、涨停/跌停家数、全A成交额）弹出该指数的日线 K 线小窗，本地派生指标（成交额环比、最高连板、当日大幅回撤数、在池正/负反馈、两融余额、大盘流通市值、两融占比）无对应指数 K 线，点击不弹出；在打开的指数 K 线小窗中点击某日柱线，才展开该指数当日对应的个股明细（昨日涨停、昨日连板、昨曾涨停、近期新高、当日涨停/跌停有对应明细，其余指数无对应个股明细不展开），点击个股名称可继续弹出该股 K 线。",
+        "steps": [
+            "点击表头任一日期，该日期行下方冻结展开情绪表格，同一日期的指标数值都在同一列，横向滚动时与主表日期列同步对齐。",
+            "点击带手型光标的官方指数指标单元格，弹出该指数近 60 根日线 K 线；无对应指数的指标不弹窗。",
+            "在指数 K 线小窗中点击某日柱线，小窗下方展开该日对应个股明细；点击个股名称弹出该股日线 K 线。",
+            "点表格左上角「收起」关闭面板，表格恢复原状；切换显示范围时面板保持展开并跟随范围末日。",
+        ],
+    },
+    {
+        "version": "v2027.01.01.3",
+        "type": "功能优化",
+        "title": "情绪看板行距收紧、两融未更新留空与个股K线右侧独立弹窗",
+        "desc": "规则：每日短线情绪表格的行距由 34px 收紧到 19px，恢复单元格内边距与网格线，视觉更紧凑；取消左上角「收起」按钮，改为点击主表表头日期展开情绪面板后再次点击同一日期即可收回，点击其他日期则切换并展开，面板内日期列头同样支持再次点击收回；两融余额、两融占比、大盘流通市值仅在交易日当日已有东财两融汇总记录时显示，T+1 尚未公布时（如 12-31）三项一起留空显示为「—」，不再沿用上一交易日数值；补充最近多板（近 20 个交易日收盘涨停≥3 次）与昨日断板（昨日连板今日未涨停）两个官方指数的个股明细；点击指数 K 线小窗内展开的个股明细名称时，该股 K 线改为在屏幕右侧新开的独立浮动弹窗中显示，可拖动标题栏与单独关闭，不再替换指数 K 线小窗，指数小窗及当日个股明细保持打开。",
+        "steps": [
+            "点击主表任一日期展开情绪面板，再次点击同一日期收回，点击其他日期切换选中日期；面板内点击当前选中的日期列头也可收回。",
+            "两融数据 T+1 公布，未公布的交易日两融余额、两融占比、大盘流通市值显示为「—」，公布后自动恢复数值。",
+            "点击最近多板、昨日断板等官方指数指标单元格弹出指数 K 线小窗，再点击某日柱线，小窗下方展开当日个股明细（含最近多板、昨日断板）。",
+            "点击明细中的个股名称，右侧弹出该股 K 线小窗，左侧指数 K 线小窗与个股明细保持不变；两个小窗可分别拖动、分别关闭，按 Esc 依次关闭。",
+        ],
+    },
+    {
+        "version": "v2027.01.01.4",
+        "type": "功能优化",
+        "title": "情绪面板回补 2024-09-24 至今全量数据并按显示范围展示",
+        "desc": "规则：每日短线情绪面板数据从仅 2026 年 12 月回补到 2024-09-24 至今全部 551 个交易日，指数取自通达信官方板块指数日线，最高连板、大幅回撤、在池反馈与个股明细取自本地全市场日线，两融余额、大盘流通市值与两融占比通过东财两融汇总翻页回补至 2024-09 至今（仅尚未公布的交易日留空）；面板日期列只显示当前主表显示范围内的交易日，随显示范围、月份跳转与缩放同步变化，跨年份时日期列头显示为「25-12-01」样式；明细个股小窗 K 线改为仅保存每只股票明细日期前后 60 根日线并按股票分块，通过 kline_manifest.js 在首次点击该股时按需加载对应分块（约 1.5MB，本地离线读取），避免全部历史 K 线在打开页面时一次性加载；说明：本地个股日线自 2024-09-24 开始，因此最初 100 个交易日的「近期新高」与最初几日的连板类明细可能不完整，指数数值仍正常显示。",
+        "steps": [
+            "在主表选择任意显示范围（含 2024-09-24 之后的历史区间）或点击月份跳转，展开的情绪面板只展示该范围内的交易日列。",
+            "点击带手型光标的指数指标单元格打开指数 K 线，点击柱线展开当日个股明细；最近多板、昨日断板等明细在历史日期同样可用。",
+            "点击明细个股名称，右侧弹窗首次打开时会读取该股所在的本地 K 线分块，之后同一分块内个股直接显示；两融余额等三项在已公布日期自动显示，未公布日期留空。",
         ],
     },
 ]
@@ -904,8 +998,17 @@ def build_payload(args: argparse.Namespace) -> dict:
                         _num(getattr(r, "ma20", None)), _num(getattr(r, "pctChg", None)),
                         _num(getattr(r, "ma60", None)), _num(getattr(r, "ma120", None)),
                     ])
+        # 正/负反馈：取本周期最近一次触板（涨停/跌停，含盘中触及），
+        # 收盘涨停为正反馈；收盘跌停、盘中曾跌停或盘中曾涨停未封板（炸板）均为负反馈
+        touch_mask = (
+            seg["close_limit_up"].astype(bool) | seg["ever_limit_up"].astype(bool)
+            | seg["close_limit_down"].astype(bool) | seg["ever_limit_down"].astype(bool)
+        )
+        touch_idx = int(seg.index[touch_mask][-1]) if touch_mask.any() else None
+        feedback = "pos" if (touch_idx is not None and bool(seg.at[touch_idx, "close_limit_up"])) else "neg"
         cycle = {
             "pool_id": int(s["pool_id"]),
+            "feedback": feedback,
             "entry_date": str(s["entry_date"])[:10],
             "pool_entry_date": str(s.get("pool_entry_date") or s["entry_date"])[:10],
             "exit_date": str(s["exit_date"])[:10],
@@ -1043,6 +1146,8 @@ def build_payload(args: argparse.Namespace) -> dict:
         records[code]["name"] = nm
         # ST 判定（最新交易日为准）：优先日线 isST 标记，名称含 ST 作兜底
         records[code]["is_st"] = bool(st_latest.get(code)) or ("ST" in str(nm).upper())
+        # 退市股判定：退市整理期 / 已退市名称（「退市XXX」或「XXX退」）
+        records[code]["is_delisted"] = ("退" in str(nm))
     stocks = [records[c] for c in codes]
 
     return {
@@ -1242,6 +1347,93 @@ tbody tr.dragging td{opacity:.35}
          border:1px solid #cdddea}
 .cl-desc{font-size:12px;color:#4c5d6e;line-height:1.65;margin:2px 0 4px}
 .cl-sub{font-size:11px;color:#7b8b9c;margin:4px 0 2px}
+#poolmodal{position:fixed;inset:0;z-index:93;display:none;background:rgba(20,35,50,.45);
+           align-items:center;justify-content:center;padding:16px}
+#poolmodal.open{display:flex}
+.poolbox{background:#fff;border-radius:8px;box-shadow:0 12px 40px rgba(10,25,40,.35);
+         width:min(500px,94vw);max-height:78vh;display:flex;flex-direction:column;overflow:hidden}
+.poolhead{display:flex;align-items:center;gap:10px;padding:10px 14px;border-bottom:1px solid #dde4ec;
+          font-size:13.5px;font-weight:700;color:#1b2b3b}
+.poolhead button{margin-left:auto;border:1px solid #c6d2de;background:#fff;border-radius:4px;
+                 width:28px;height:26px;cursor:pointer;color:#22303e;font-size:14px;line-height:1}
+.poolhead button:hover{background:#eef3f8}
+#pool-imgwrap{flex:1 1 auto;min-height:220px;overflow:auto;background:#fbfdff;padding:12px;
+              display:flex;flex-direction:column;align-items:center;gap:14px}
+.pool-section{width:100%;display:flex;flex-direction:column;align-items:center;gap:6px}
+.pool-secbar{width:100%;display:flex;align-items:center;gap:8px;font-size:12px;font-weight:700;color:#1b2b3b}
+.pool-secbar .pool-btns{margin-left:auto;display:flex;gap:6px}
+.pool-secbar button{border:1px solid #c6d2de;background:#fff;color:#254762;border-radius:4px;
+                    padding:3px 8px;cursor:pointer;font-size:11.5px;font-weight:600}
+.pool-secbar button.primary{border-color:#1d6aa8;background:#1d6aa8;color:#fff}
+.pool-secbar button:hover{background:#eef3f8}
+.pool-secbar button.primary:hover{background:#16568a;border-color:#16568a}
+#pool-canvas-pos,#pool-canvas-neg{display:block;background:#fff;border:1px solid #e3e9ef;border-radius:4px;
+             max-width:100%;height:auto;box-shadow:0 1px 6px rgba(10,25,40,.06)}
+.poolfoot{display:flex;align-items:center;gap:8px;padding:8px 14px;border-top:1px solid #dde4ec;
+          color:#7b8b9c;font-size:11px}
+.poolfoot .pool-btns{margin-left:auto;display:flex;gap:6px}
+.poolfoot button{border:1px solid #c6d2de;background:#fff;color:#254762;border-radius:4px;
+                 padding:4px 10px;cursor:pointer;font-size:12px;font-weight:600}
+.poolfoot button.primary{border-color:#1d6aa8;background:#1d6aa8;color:#fff}
+.poolfoot button:hover{background:#eef3f8}
+.poolfoot button.primary:hover{background:#16568a;border-color:#16568a}
+tr.sent-row>td{padding:0!important;border:0;background:#f6f9fc;
+              position:sticky;top:var(--sent-top,44px);z-index:5}
+#sent-panel{display:none;width:max-content;min-width:100%;position:sticky;left:0;
+            background:#f6f9fc;border-bottom:2px solid #c9d9e8}
+#sent-panel.open{display:block}
+#sent-body{width:max-content;min-width:0}
+table.sent-table{border-collapse:separate;border-spacing:0;table-layout:fixed;margin:0;min-width:0;
+                 box-shadow:none;
+                 width:calc(var(--name-w) + var(--sent-days,23) * var(--col-w));font-size:10.5px}
+.sent-table tr{height:19px}
+.sent-table th,.sent-table td{height:19px;padding:1px 5px;font-size:10.5px;line-height:1.2;
+                              border-right:1px solid #dce5ee;
+                              border-bottom:1px solid #e5edf5;white-space:nowrap;
+                              overflow:hidden;text-overflow:ellipsis;box-sizing:border-box}
+.sent-table th.st-metric{position:sticky;left:0;z-index:6;width:var(--name-w);min-width:var(--name-w);
+                         background:#eaf2fa;color:#1b2b3b;text-align:left;font-weight:700}
+.sent-table th.st-metric .st-bar{display:inline-block;width:3px;height:10px;margin-right:5px;
+                                 vertical-align:middle;border-radius:1px}
+.sent-table th.st-date{width:var(--col-w);min-width:var(--col-w);max-width:var(--col-w);
+                       background:#eaf2fa;color:#254762;text-align:center;font-weight:700;cursor:pointer}
+.sent-table th.st-date:hover{background:#d6e8fa}
+.sent-table td.st-val{width:var(--col-w);min-width:var(--col-w);max-width:var(--col-w);
+                      text-align:right;color:#1b2b3b;font-variant-numeric:tabular-nums}
+.sent-table td.st-val .st-chg{font-size:9px;margin-left:3px}
+.sent-table td.st-val.has-kline{cursor:pointer}
+.sent-table td.st-val.has-kline:hover{background:#e4eef8;box-shadow:inset 0 0 0 1px #7fb0d8}
+.sent-table .st-nodata{padding:8px 10px;color:#7b8b9c}
+.mk-detail{display:none;margin:6px 8px 8px;background:#f6f9fc;border:1px solid #dce5ee;border-radius:6px;
+           padding:7px 9px;max-height:140px;overflow:auto}
+.mk-detail.open{display:block}
+.mk-detail-title{font-size:11.5px;font-weight:700;color:#1b2b3b;margin-bottom:6px}
+.mk-detail-names{display:flex;flex-wrap:wrap;gap:5px}
+.sent-chip{font-size:11px;padding:2px 6px;border-radius:3px;background:#f1f5f9;color:#2b4359;
+           border:1px solid #dce5ee;cursor:pointer}
+.sent-chip:hover{background:#e4eef8;border-color:#7fb0d8}
+.minkwin{position:fixed;z-index:88;display:none;width:min(700px,92vw);max-height:90vh;overflow:auto;
+         background:#fff;border:1px solid #9fb8d0;border-radius:7px;box-shadow:0 12px 36px rgba(10,25,40,.28)}
+.minkwin.open{display:block}
+#stockmodal{z-index:89;width:min(540px,max(320px,38vw))}
+.minkwin .mk-head{display:flex;align-items:center;gap:8px;padding:6px 10px;background:#eaf2fa;
+                  border-bottom:1px solid #c9d9e8;cursor:move;user-select:none;
+                  font-size:12.5px;font-weight:700;color:#1b2b3b}
+.minkwin .mk-sub{font-size:11px;font-weight:400;color:#5a7085;margin-left:auto}
+.minkwin .mk-close{border:1px solid #c6d2de;background:#fff;border-radius:4px;padding:1px 7px;
+                   cursor:pointer;font-size:12px;color:#22303e}
+.minkwin .mk-close:hover{background:#eef3f8}
+.minkwin .mk-legend{display:flex;gap:10px;flex-wrap:wrap;padding:3px 10px;font-size:10.5px;
+                    color:#5a7085;background:#f8fafc;border-bottom:1px solid #e3ebf3}
+.minkwin .mk-body{position:relative;padding:4px 6px 6px}
+.minkwin canvas{display:block;width:100%;height:330px}
+#stockmodal canvas{height:270px}
+.minkwin .mk-hover{position:absolute;display:none;pointer-events:none;z-index:2;
+                   background:rgba(20,35,50,.9);color:#fff;border-radius:4px;padding:5px 8px;
+                   font-size:11px;line-height:1.5;white-space:nowrap;box-shadow:0 3px 10px rgba(0,0,0,.2)}
+thead th.col-date{cursor:pointer}
+thead th.col-date:hover{background:#e8f1fa}
+thead th.col-date.sent-active{background:#d6e8fa;color:#0f4c81}
 .cl-ops{margin:0;padding-left:20px;color:#3d4d5d;font-size:12px;line-height:1.75}
 .cl-ops li{margin:2px 0}
 .kmodal{position:fixed;inset:0;z-index:80;display:none;background:rgba(20,35,50,.45);
@@ -1352,6 +1544,9 @@ header h1::before{
 #koverlay-btn.active{background:#1d7a4f;border-color:#1d7a4f;color:#fff}
 #koverlay-btn:hover{border-color:#5fa77a;background:#e2f4e9}
 #koverlay-btn.active:hover{background:#186a44;color:#fff}
+#pool-btn{background:#eef5fc;border-color:#a8c6e2;color:#174b78;font-weight:600}
+#pool-btn:hover{background:#dfeefb;border-color:#7fa9d0}
+#pool-btn.active{background:#1d6aa8;border-color:#1d6aa8;color:#fff}
 #st-toggle{background:#fdf3e7;border-color:#e0b07a;color:#8a4b0f;font-weight:600}
 #st-toggle.active{background:#b45309;border-color:#b45309;color:#fff}
 #st-toggle:hover{border-color:#d69a52;background:#fbe8d3}
@@ -1474,7 +1669,7 @@ td.blank{background:#fbfdff!important}
       <input type="date" id="end-date" title="显示范围的终止日期">
       <button data-range="30" title="从显示终止日往前共30个交易日">近30日</button>
       <button data-range="month" title="显示终止日所在月份的第一天">本月</button>
-      <button id="month-btn" title="选择月份，显示起始跳到该月首日">月份 ▾</button>
+      <button id="month-btn" title="选择月份，显示范围自动调整为该月首日至最后一个交易日">月份 ▾</button>
     </div>
     <input type="search" id="filter" placeholder="筛选名称/代码">
     <label>列缩放 <input type="range" id="zoom" min="70" max="220" step="5" value="100">
@@ -1483,7 +1678,8 @@ td.blank{background:#fbfdff!important}
     <button id="zoom-in" title="放大">＋</button>
     <button id="zoom-reset">重置</button>
     <button id="koverlay-btn" title="按勾选顺序叠加所选股票的K线（第一只为相对超额基准）">叠加K线 (0)</button>
-    <button id="st-toggle" title="一键隐藏所有 ST 股（按最新交易日判定）">隐藏 ST</button>
+    <button id="st-toggle" title="一键隐藏所有 ST 与退市股（按最新交易日判定）">隐藏 ST/退市</button>
+    <button id="pool-btn" title="弹出小窗口分别显示正反馈池/负反馈池两张「代码+名称」图片（可各自复制/下载，或复制仅名称文本）">在池股票</button>
     <button id="order-reset" title="清除自定义排序，恢复默认排序（入池日升序，同一入池日按入池时累计涨跌幅从大到小）">重置排序</button>
     <button id="record-link" title="关联 dashboard/操作记录.json，之后每次操作自动写回该文件（需 Chrome/Edge）">关联记录文件</button>
     <button id="record-export" title="下载操作记录.json，可用于备份或放到 dashboard/ 目录">导出记录</button>
@@ -1493,6 +1689,7 @@ td.blank{background:#fbfdff!important}
   <div class="record-status" id="record-status"></div>
 </header>
 <div class="wrap" id="wrap"><div id="msg">加载数据中…</div></div>
+<div id="sent-panel"><div id="sent-body"></div></div>
 <div class="hscroll" id="hscroll" title="日期横向滚动"><div class="hscroll-inner" id="hscroll-inner"></div></div>
 <div id="tip"></div>
 <div id="toast"></div>
@@ -1518,6 +1715,50 @@ __DATA_SCRIPTS__
     <div class="klegend" id="klegend"></div>
     <div class="ktools" id="kstock-bar" style="margin-left:0;padding:5px 14px 0"></div>
     <div class="kbody"><canvas id="kcanvas"></canvas><div id="khover"></div></div>
+  </div>
+</div>
+<div id="minkmodal" class="minkwin" role="dialog" aria-modal="false">
+  <div class="mk-head" id="mk-drag"><span id="mk-title"></span>
+    <span class="mk-sub" id="mk-sub"></span>
+    <button class="mk-close" id="mk-close" title="关闭 (Esc)">✕</button></div>
+  <div class="mk-legend" id="mk-legend"><span>红涨绿跌 · 成交量</span>
+    <span><i style="display:inline-block;width:9px;height:2px;background:#d98a2b;vertical-align:middle;margin-right:3px"></i>MA5</span>
+    <span><i style="display:inline-block;width:9px;height:2px;background:#3b82c4;vertical-align:middle;margin-right:3px"></i>MA10</span>
+    <span><i style="display:inline-block;width:9px;height:2px;background:#8e5cc0;vertical-align:middle;margin-right:3px"></i>MA20</span>
+    <span>虚线为所点日期 · 悬停查看日线详情</span></div>
+  <div class="mk-body"><canvas id="mk-canvas"></canvas><div id="mk-hover"></div></div>
+  <div class="mk-detail" id="mk-detail"></div>
+</div>
+<div id="stockmodal" class="minkwin" role="dialog" aria-modal="false">
+  <div class="mk-head" id="sm-drag"><span id="sm-title"></span>
+    <span class="mk-sub" id="sm-sub"></span>
+    <button class="mk-close" id="sm-close" title="关闭 (Esc)">✕</button></div>
+  <div class="mk-legend" id="sm-legend"><span>个股日线 · 红涨绿跌 · 成交量</span>
+    <span><i style="display:inline-block;width:9px;height:2px;background:#d98a2b;vertical-align:middle;margin-right:3px"></i>MA5</span>
+    <span><i style="display:inline-block;width:9px;height:2px;background:#3b82c4;vertical-align:middle;margin-right:3px"></i>MA10</span>
+    <span><i style="display:inline-block;width:9px;height:2px;background:#8e5cc0;vertical-align:middle;margin-right:3px"></i>MA20</span>
+    <span>虚线为明细日期 · 悬停查看日线详情</span></div>
+  <div class="mk-body"><canvas id="sm-canvas"></canvas><div id="sm-hover"></div></div>
+</div>
+<div id="poolmodal" role="dialog" aria-modal="true">
+  <div class="poolbox">
+    <div class="poolhead"><span id="pool-title">最新日期在池股票</span><button id="pool-close" title="关闭">✕</button></div>
+    <div id="pool-imgwrap">
+      <div class="pool-section">
+        <div class="pool-secbar"><span id="pool-pos-label">正反馈池</span>
+          <span class="pool-btns"><button id="pool-pos-download">下载图片</button>
+          <button id="pool-pos-copy" class="primary">复制图片</button></span></div>
+        <canvas id="pool-canvas-pos"></canvas>
+      </div>
+      <div class="pool-section">
+        <div class="pool-secbar"><span id="pool-neg-label">负反馈池</span>
+          <span class="pool-btns"><button id="pool-neg-download">下载图片</button>
+          <button id="pool-neg-copy" class="primary">复制图片</button></span></div>
+        <canvas id="pool-canvas-neg"></canvas>
+      </div>
+    </div>
+    <div class="poolfoot"><span id="pool-hint">正反馈池与负反馈池各为一张独立图片</span>
+      <span class="pool-btns"><button id="pool-copy-text">复制文本</button></span></div>
   </div>
 </div>
 <div id="clmodal" role="dialog" aria-modal="true">
@@ -1546,6 +1787,56 @@ const RECORD_HISTORY_LIMIT=300;
 const RECORD_DEFAULT_DESC='龙图腾看板操作记录：保存排序、标签、自定义标签、标签筛选、搜索词、起止日期、多期合并与勾选合并方案、延伸范围、叠加K线勾选与纵轴口径、缩放等当前状态及最近操作历史；关联记录文件后由看板自动写回，也可导出/导入；生成/更新看板时自动读取。';
 let OP_HISTORY=[], REPLAYING=false;
 let MERGED=[], RANGE_EXT={}, MERGE_PLANS={}, OVERLAY_MODE='norm', HIDE_ST=false;
+const SENTIMENT=window.__DASH_SENTIMENT__||{dates:[],items:{}};
+const KLINES={dates:[],window:60,names:{},bars:{}};
+let KLINE_CHUNK_STATE={loaded:0,loading:{}};
+function absorbKlines(){
+  const arr=window.__DASH_KLINES__||[];
+  for(let i=KLINE_CHUNK_STATE.loaded;i<arr.length;i++){const p=arr[i]; if(!p)continue;
+    if(!KLINES.dates.length&&p.dates)KLINES.dates=p.dates;
+    if(p.window)KLINES.window=p.window;
+    Object.assign(KLINES.names,p.names||{}); Object.assign(KLINES.bars,p.bars||{});}
+  KLINE_CHUNK_STATE.loaded=arr.length;
+}
+function ensureKline(code){
+  if(KLINES.bars[code]) return Promise.resolve(true);
+  const file=(window.__KLINE_MANIFEST__||{})[code];
+  if(!file) return Promise.resolve(false);
+  if(!KLINE_CHUNK_STATE.loading[file]){
+    KLINE_CHUNK_STATE.loading[file]=new Promise(resolve=>{
+      const s=document.createElement('script');
+      s.src=file; s.async=true;
+      s.onload=()=>{absorbKlines(); resolve(true);};
+      s.onerror=()=>resolve(false);
+      document.head.appendChild(s);
+    });
+  }
+  return KLINE_CHUNK_STATE.loading[file].then(()=>!!KLINES.bars[code]);
+}
+const IDXKLINES=(()=>{const out={dates:[],window:60,names:{},bars:{}};
+  (window.__DASH_INDEX_KLINES__||[]).forEach(p=>{if(!p)return;
+    if(!out.dates.length&&p.dates)out.dates=p.dates;
+    if(p.window)out.window=p.window;
+    Object.assign(out.names,p.names||{}); Object.assign(out.bars,p.bars||{});});
+  return out;})();
+const SENT_METRIC_INDEX={sh_index:'000001',avg_price:'880003',all_a:'880008',
+  prev_zt:'880863',prev_lb:'880812',multi_board:'880785',prev_zb:'880874',
+  prev_db:'880963',new_high:'880865',up_count:'880005',down_count:'880005',
+  zt_count:'880006',dt_count:'880006',amount:'880001'};
+const SENT_METRIC_DETAIL={prev_zt:'prev_zt',prev_lb:'prev_lb',prev_zb:'prev_zb',
+  prev_db:'prev_db',multi_board:'multi_board',new_high:'new_high',zt_count:'zt',dt_count:'dt'};
+const SENT_DETAIL_LABEL={zt:'当日涨停',dt:'当日跌停',zb:'当日炸板（曾涨停未封）',
+  big_dd:'当日大幅回撤（≥7%）',new_high:'百日新高',prev_zt:'昨日涨停股今日表现',
+  prev_lb:'昨日连板股今日表现',prev_zb:'昨日炸板股今日表现',
+  prev_db:'昨日断板（昨日连板今日未涨停）',
+  multi_board:'最近多板（近20个交易日涨停≥3次）',
+  pool_pos:'在池正反馈',pool_neg:'在池负反馈'};
+let SENT_OPEN=false, SENT_DATE='', SENT_FOLLOW_RANGE=true, SENT_DETAIL=null;
+let MK=null, SMK=null;
+const MK_UI={modal:'minkmodal',title:'mk-title',sub:'mk-sub',legend:'mk-legend',
+  canvas:'mk-canvas',hover:'mk-hover',close:'mk-close',drag:'mk-drag'};
+const SM_UI={modal:'stockmodal',title:'sm-title',sub:'sm-sub',legend:'sm-legend',
+  canvas:'sm-canvas',hover:'sm-hover',close:'sm-close',drag:'sm-drag'};
 let CURRENT_RECORD=null, FILE_HANDLE=null, FILE_PERMISSION='none';
 let FILE_SAVE_TIMER=null, LAST_SAVE_ISO=null, LAST_FILE_SAVE_ISO=null;
 const WD=['日','一','二','三','四','五','六'];
@@ -2296,16 +2587,113 @@ function selCheckbox(s,poolId){
     '" data-sel-pool="'+poolId+'" data-sel-key="'+esc(s.code+'|'+poolId)+'"'+
     (on?' checked':'')+' title="勾选该期参与多股K线叠加（只叠加所选当期，按勾选顺序）">';
 }
-// ST 判定：最新交易日 isST 标记，名称含 ST 兜底
+// ST/退市判定：最新交易日 isST 标记或退市标记，名称含 ST / 退兜底
 function isStStock(s){
-  return !!(s&&(s.is_st||/ST/i.test(String(s.name||''))));
+  const nm=String((s&&s.name)||'');
+  return !!(s&&(s.is_st||s.is_delisted||/ST/i.test(nm)||/退/.test(nm)));
 }
 function syncStToggle(){
   const b=document.getElementById('st-toggle'); if(!b) return;
-  b.textContent=HIDE_ST?'显示 ST':'隐藏 ST';
+  b.textContent=HIDE_ST?'显示 ST/退市':'隐藏 ST/退市';
   b.classList.toggle('active',HIDE_ST);
-  b.title=HIDE_ST?'当前已隐藏所有 ST 股，点击恢复显示':'一键隐藏所有 ST 股（按最新交易日判定）';
+  b.title=HIDE_ST?'当前已隐藏所有 ST 与退市股，点击恢复显示':'一键隐藏所有 ST 与退市股（按最新交易日判定）';
+  syncPoolBtn();
 }
+function sortPctVal(r){
+  const v=r.sort_pct;
+  return (v===null||v===undefined||Number.isNaN(Number(v)))?-Infinity:Number(v);
+}
+// 默认排序：入池日升序；同一入池日按入池时累计涨跌幅从大到小（入池后涨跌不影响排序）
+function defaultRowSort(a,b){
+  return (a.sort_date||a.entry_date||'').localeCompare(b.sort_date||b.entry_date||'') ||
+    (sortPctVal(b)-sortPctVal(a)) || String(a.s.code).localeCompare(String(b.s.code)) ||
+    ((a.pool_id||0)-(b.pool_id||0));
+}
+// 最新日期仍在跟踪池的周期（不受搜索、标签、日期范围影响，仅跟随隐藏 ST/退市 开关）
+function activePoolRows(){
+  if(!DATA) return [];
+  const end=DATA.meta.data_end||'';
+  const out=[];
+  DATA.stocks.forEach(s=>{
+    s.cycles.forEach(c=>{
+      if(c.entry_date<=end && c.exit_date>=end){
+        out.push({s,c,sort_date:c.pool_entry_date||c.entry_date,sort_pct:c.entry_cum_pct,
+                  pool_id:c.pool_id});
+      }
+    });
+  });
+  out.sort(defaultRowSort);
+  return HIDE_ST?out.filter(r=>!isStStock(r.s)):out;
+}
+function syncPoolBtn(){
+  const b=document.getElementById('pool-btn'); if(!b) return;
+  const n=activePoolRows().length;
+  b.textContent='在池股票 ('+n+')';
+  b.title='最新日期仍在跟踪池的股票共 '+n+' 只（点击弹出正反馈池/负反馈池两张「代码+名称」图片，可分别复制/下载）';
+}
+function poolSections(){
+  const rows=activePoolRows();
+  return {
+    pos:rows.filter(r=>r.c.feedback==='pos').map(r=>r.s.name),
+    neg:rows.filter(r=>r.c.feedback!=='pos').map(r=>r.s.name),
+  };
+}
+function poolNamesText(){
+  const sec=poolSections(), nl=String.fromCharCode(10);
+  return '正反馈池（'+sec.pos.length+' 只）'+nl+sec.pos.join(nl)+nl+nl+
+         '负反馈池（'+sec.neg.length+' 只）'+nl+sec.neg.join(nl);
+}
+// 图片条目：6 位数字代码 + 名称（文本复制仍只用 poolSections 的纯名称）
+function poolImageLabel(r){
+  const digits=String(r.s.code||'').split('.').pop();
+  return digits+' '+r.s.name;
+}
+function poolImageSections(){
+  const rows=activePoolRows();
+  return {
+    pos:rows.filter(r=>r.c.feedback==='pos').map(poolImageLabel),
+    neg:rows.filter(r=>r.c.feedback!=='pos').map(poolImageLabel),
+  };
+}
+function drawPoolCanvas(cv,title,color,arr){
+  const pad=12, cols=3, colW=156, rowH=26, titleH=30, top=10, bottom=10;
+  const rows=Math.max(1,Math.ceil(arr.length/cols));
+  const w=pad*2+cols*colW, h=top+bottom+titleH+rows*rowH;
+  const scale=2;
+  cv.style.width=w+'px'; cv.style.height=h+'px';
+  cv.width=w*scale; cv.height=h*scale;
+  const ctx=cv.getContext('2d');
+  ctx.scale(scale,scale);
+  ctx.fillStyle='#ffffff'; ctx.fillRect(0,0,w,h);
+  ctx.textBaseline='middle';
+  ctx.fillStyle=color; ctx.font='bold 14px "Microsoft YaHei","PingFang SC",sans-serif';
+  ctx.fillText(title,pad+4,top+titleH/2);
+  ctx.fillStyle='#d9e3ed'; ctx.fillRect(pad,top+titleH-2,w-pad*2,1);
+  ctx.fillStyle='#1f3548'; ctx.font='14px "Microsoft YaHei","PingFang SC",sans-serif';
+  if(!arr.length){ctx.fillText('（无）',pad+4,top+titleH+rowH/2);return;}
+  arr.forEach((nm,i)=>{
+    const col=i%cols, row=Math.floor(i/cols);
+    ctx.fillText(String(nm),pad+col*colW+4,top+titleH+row*rowH+rowH/2);
+  });
+}
+function renderPoolModal(){
+  const sec=poolImageSections();
+  const end=DATA&&DATA.meta?DATA.meta.data_end:'';
+  document.getElementById('pool-title').textContent='最新在池股票 · '+end+
+    ' · 正反馈 '+sec.pos.length+' / 负反馈 '+sec.neg.length+(HIDE_ST?'（已隐藏 ST/退市）':'');
+  const posTitle='正反馈池（'+sec.pos.length+' 只 · 最近一次触板收盘涨停）';
+  const negTitle='负反馈池（'+sec.neg.length+' 只 · 跌停/曾跌停/曾涨停炸板）';
+  document.getElementById('pool-pos-label').textContent=posTitle;
+  document.getElementById('pool-neg-label').textContent=negTitle;
+  drawPoolCanvas(document.getElementById('pool-canvas-pos'),posTitle,'#a3342c',sec.pos);
+  drawPoolCanvas(document.getElementById('pool-canvas-neg'),negTitle,'#2f6a1c',sec.neg);
+}
+function openPoolModal(){
+  if(!DATA) return;
+  renderPoolModal();
+  document.getElementById('poolmodal').classList.add('open');
+}
+function closePoolModal(){document.getElementById('poolmodal').classList.remove('open');}
 
 function render(){
   const wrap=document.getElementById('wrap');
@@ -2346,19 +2734,12 @@ function render(){
     });
   });
   const rank={}; CUSTOM_ORDER.forEach((k,i)=>{rank[k]=i;});
-  // 默认排序：入池日升序；同一入池日按入池时累计涨跌幅从大到小（入池后涨跌不影响排序）
-  const sortPct=r=>{
-    const v=r.sort_pct;
-    return (v===null||v===undefined||Number.isNaN(Number(v)))?-Infinity:Number(v);
-  };
-  const defSort=(a,b)=>(a.sort_date||a.entry_date).localeCompare(b.sort_date||b.entry_date) ||
-    (sortPct(b)-sortPct(a)) || a.s.code.localeCompare(b.s.code) || (a.pool_id-b.pool_id);
   rows.sort((a,b)=>{
     const ra=rank[a.key], rb=rank[b.key];
     if(ra!==undefined && rb!==undefined) return ra-rb;
     if(ra!==undefined) return -1;
     if(rb!==undefined) return 1;
-    return defSort(a,b);
+    return defaultRowSort(a,b);
   });
   const tfLabel='标签筛选'+(TAG_FILTER.length?'('+TAG_FILTER.length+')':'')+' ▾';
   const latestByCode={};
@@ -2371,13 +2752,13 @@ function render(){
     '<button id="tag-filter-btn" class="tag-filter-btn'+(TAG_FILTER.length?' active':'')+'" title="按标签筛选（可多选）">'+tfLabel+'</button></div></th>'];
   dates.forEach(d=>{
     const dt=new Date(d+'T00:00:00');
-    head.push('<th class="col-date">'+d+'<small>周'+WD[dt.getDay()]+'</small></th>');
+    head.push('<th class="col-date" data-sent-date="'+d+'" title="点击查看 '+d+' 的每日短线情绪数据">'+d+'<small>周'+WD[dt.getDay()]+'</small></th>');
   });
   head.push('<th class="col-total">自首个涨停起累计涨跌幅<br><small style="font-weight:400;color:#b9c8d8">（至最后在池交易日）</small></th></tr></thead><tbody>');
   const body=[];
   if(!rows.length){
     body.push('<tr><td id="msg" colspan="'+(dates.length+2)+'">没有匹配的股票（可调整名称搜索、点击表头「标签筛选」修改/清空筛选'+
-      (HIDE_ST?'，或点击工具栏「显示 ST」恢复 ST 股':'')+'）</td></tr>');
+      (HIDE_ST?'，或点击工具栏「显示 ST/退市」恢复 ST/退市股':'')+'）</td></tr>');
   }
   rows.forEach(row=>{
     const s=row.s;
@@ -2489,13 +2870,259 @@ function render(){
     body.push('</tr>');
   });
   const st=wrap.scrollTop, sl=wrap.scrollLeft;
-  wrap.innerHTML=head.join('')+body.join('')+'</tbody></table>';
+  const panelEl=document.getElementById('sent-panel');
+  if(panelEl&&panelEl.parentNode) panelEl.parentNode.removeChild(panelEl);
+  wrap.innerHTML=head.join('')+
+    (SENT_OPEN?'<tr class="sent-row"><td colspan="999"><div class="sent-slot"></div></td></tr>':'')+
+    body.join('')+'</tbody></table>';
+  if(panelEl){const slot=SENT_OPEN?wrap.querySelector('.sent-slot'):null;
+    (slot||document.body).appendChild(panelEl);}
   wrap.scrollTop=st; wrap.scrollLeft=sl;
   syncHScroll();
-  RENDERED_RANGE={start:document.getElementById('start-date').value,
-                  end:document.getElementById('end-date').value};
+  const newStart=document.getElementById('start-date').value,
+        newEnd=document.getElementById('end-date').value;
+  const rangeChanged=!RENDERED_RANGE||RENDERED_RANGE.start!==newStart||RENDERED_RANGE.end!==newEnd;
+  RENDERED_RANGE={start:newStart,end:newEnd};
+  if(SENT_OPEN&&(rangeChanged||SENT_FOLLOW_RANGE)){SENT_FOLLOW_RANGE=true;SENT_DATE=newEnd;}
+  renderSentiment();
 }
 
+const SENT_GROUPS=[
+  ['市场量能与大盘',[
+    ['amount','全A成交额(亿)','amt',null,'amount',null],
+    ['amount_chg','成交额环比','pct',null,'amount',null],
+    ['sh_index','上证指数','num','sh_index_pct','sh_index',null],
+    ['avg_price','平均股价','num2','avg_price_pct','avg_price',null],
+    ['all_a','全A等权','num','all_a_pct','all_a',null],
+  ]],
+  ['短线情绪指数（通达信官方）',[
+    ['prev_zt','昨日涨停','num','prev_zt_pct','prev_zt','prev_zt'],
+    ['prev_lb','昨日连板','num','prev_lb_pct','prev_lb','prev_lb'],
+    ['multi_board','最近多板','num','multi_board_pct','multi_board',null],
+    ['prev_zb','昨曾涨停','num','prev_zb_pct','prev_zb','prev_zb'],
+    ['prev_db','昨日断板','num','prev_db_pct','prev_db',null],
+    ['new_high','近期新高','num','new_high_pct','new_high','new_high'],
+  ]],
+  ['涨跌停与市场广度',[
+    ['up_count','上涨家数','int',null,null,null],
+    ['down_count','下跌家数','int',null,null,null],
+    ['zt_count','涨停家数','int',null,'zt_count','zt'],
+    ['dt_count','跌停家数','int',null,'dt_count','dt'],
+    ['max_board','最高连板','int',null,null,'prev_lb'],
+    ['big_dd_count','当日大幅回撤数','int',null,null,'big_dd'],
+  ]],
+  ['在池反馈与资金',[
+    ['pool_pos','在池正反馈','int',null,null,'pool_pos'],
+    ['pool_neg','在池负反馈','int',null,null,'pool_neg'],
+    ['margin_balance','两融余额(亿)','amt',null,'margin_balance',null],
+    ['float_mv','大盘流通市值(亿)','amt',null,'float_mv',null],
+    ['margin_ratio','两融占流通市值(%)','pct2',null,'margin_ratio',null],
+  ]],
+];
+function sentValFmt(kind,v){
+  if(v===null||v===undefined||Number.isNaN(Number(v))) return '—';
+  const n=Number(v);
+  if(kind==='amt') return n.toLocaleString('zh-CN',{maximumFractionDigits:2});
+  if(kind==='int') return Math.round(n).toLocaleString('zh-CN');
+  if(kind==='num2') return n.toFixed(2);
+  if(kind==='num') return n.toLocaleString('zh-CN',{maximumFractionDigits:2});
+  if(kind==='pct') return (n>0?'+':'')+n.toFixed(2)+'%';
+  if(kind==='pct2') return n.toFixed(3)+'%';
+  return String(n);
+}
+function renderSentiment(){
+  const panel=document.getElementById('sent-panel'); if(!panel) return;
+  panel.classList.toggle('open',SENT_OPEN);
+  document.querySelectorAll('th.col-date.sent-active').forEach(el=>el.classList.remove('sent-active'));
+  if(!SENT_OPEN) return;
+  const allDates=SENTIMENT.dates||[], GRP_COLORS=['#3b82c4','#d98a2b','#2f9e5a','#8e5cc0'];
+  const rs=RENDERED_RANGE.start, re=RENDERED_RANGE.end;
+  const dates=allDates.filter(d=>(!rs||d>=rs)&&(!re||d<=re));
+  if(dates.length&&dates.indexOf(SENT_DATE)<0) SENT_DATE=dates[dates.length-1];
+  const multiYr=new Set(dates.map(d=>d.slice(0,4))).size>1;
+  document.documentElement.style.setProperty('--sent-days',String(dates.length));
+  let h='<table class="sent-table"><thead><tr><th class="st-metric" title="'+
+    esc((SENTIMENT.meta&&SENTIMENT.meta.source)||'通达信官方板块指数日线')+
+    '">每日短线情绪</th>';
+  dates.forEach(d=>{h+='<th class="st-date" data-sent-date="'+d+'" title="'+d+'">'+
+    (multiYr?d.slice(2):d.slice(5))+'</th>';});
+  h+='</tr></thead><tbody>';
+  SENT_GROUPS.forEach((g,gi)=>{
+    g[1].forEach(spec=>{
+      const key=spec[0],label=spec[1],kind=spec[2],pctKey=spec[3],idxCode=SENT_METRIC_INDEX[key];
+      h+='<tr><th class="st-metric" title="'+esc(g[0])+'">'+
+         '<span class="st-bar" style="background:'+GRP_COLORS[gi]+'"></span>'+label+'</th>';
+      dates.forEach(d=>{
+        const v=(SENTIMENT.items[d]&&SENTIMENT.items[d].values)||{};
+        let chg='';
+        if(key!=='amount_chg'&&pctKey&&v[pctKey]!==null&&v[pctKey]!==undefined){
+          const p=Number(v[pctKey]);
+          chg='<span class="st-chg" style="color:'+(p>0?'#c0392b':p<0?'#2f9e5a':'#7b8b9c')+'">'+
+              (p>0?'+':'')+p.toFixed(1)+'%</span>';
+        }
+        const tip=idxCode?('点击查看 '+esc(IDXKLINES.names[idxCode]||idxCode)+' 指数K线'):'该指标无对应指数K线';
+        h+='<td class="st-val'+(idxCode?' has-kline':'')+'" data-metric="'+key+'" data-date="'+d+'"'+
+           (idxCode?' data-index="'+idxCode+'"':'')+' title="'+esc(label+' '+d+'：'+sentValFmt(kind,v[key])+' · '+tip)+'">'+
+           sentValFmt(kind,v[key])+chg+'</td>';
+      });
+      h+='</tr>';
+    });
+  });
+  h+='</tbody></table>';
+  if(!dates.length) h='<div class="st-nodata">当前显示范围内无情绪数据。</div>';
+  document.getElementById('sent-body').innerHTML=h;
+  const th=document.querySelector('th.col-date[data-sent-date="'+SENT_DATE+'"]');
+  if(th) th.classList.add('sent-active');
+  const head=document.querySelector('thead');
+  if(head) document.documentElement.style.setProperty('--sent-top',Math.round(head.getBoundingClientRect().height)+'px');
+}
+function renderSentDetail(detailKey,date){
+  const box=document.getElementById('mk-detail'); if(!box) return;
+  const item=SENTIMENT.items[date];
+  if(!detailKey||!item||!item.details||!item.details[detailKey]){
+    box.classList.remove('open'); box.innerHTML=''; return;
+  }
+  const list=item.details[detailKey]||[];
+  const total=(item.details_total&&item.details_total[detailKey]!==undefined)?item.details_total[detailKey]:list.length;
+  const label=SENT_DETAIL_LABEL[detailKey]||detailKey;
+  let h='<div class="mk-detail-title">'+label+' · '+date+'（'+total+' 只'+
+    (total>list.length?'，显示前 '+list.length+' 只':'')+'）</div><div class="mk-detail-names">';
+  if(!list.length) h+='<span class="sc-nodata">（无）</span>';
+  list.forEach(r=>{
+    const pct=(r[2]===null||r[2]===undefined)?'':(' <span style="color:'+(r[2]>0?'#c0392b':r[2]<0?'#2f9e5a':'#7b8b9c')+'">'+(r[2]>0?'+':'')+Number(r[2]).toFixed(2)+'%</span>');
+    h+='<span class="sent-chip" data-code="'+esc(r[0])+'" data-date="'+esc(date)+
+       '" title="'+esc(r[0])+' · 点击查看个股K线">'+esc(r[1])+pct+'</span>';
+  });
+  box.innerHTML=h+'</div>'; box.classList.add('open');
+}
+const MK_LEGEND_STOCK=document.getElementById('mk-legend').innerHTML;
+function placeMiniModal(ui,side){
+  const modal=document.getElementById(ui.modal);
+  modal.classList.add('open');
+  if(!modal.dataset.placed){
+    const r=modal.getBoundingClientRect(), w=r.width||560;
+    if(side==='right'){
+      modal.style.left=Math.max(12,Math.round(innerWidth-w-16))+'px';
+      modal.style.top='64px';
+    }else{
+      modal.style.left=Math.max(12,Math.round((innerWidth-w)/2))+'px';
+      modal.style.top=Math.max(60,Math.round((innerHeight-r.height)/2))+'px';
+    }
+    modal.dataset.placed='1';
+  }
+}
+function miniWindow(src,date){
+  const all=src.dates,win=src.window||60,di=all.indexOf(date);
+  let s=di<0?Math.max(0,all.length-win):Math.max(0,Math.min(di-Math.floor(win/2),all.length-win));
+  const e=Math.min(all.length,s+win); s=Math.max(0,e-win);
+  return {start:s,end:e};
+}
+function openMiniKline(code,date){
+  const seq=(window.__SMK_SEQ=(window.__SMK_SEQ||0)+1);
+  const show=()=>{
+    if(seq!==window.__SMK_SEQ) return;
+    const rows=KLINES.bars[code], all=KLINES.dates;
+    if(!rows||!all||!all.length){showToast('该股无日线数据',2500);return;}
+    const w=miniWindow(KLINES,date);
+    placeMiniModal(SM_UI,'right');
+    SMK={ui:SM_UI,kind:'stock',code,name:KLINES.names[code]||code,date,start:w.start,end:w.end,hover:-1};
+    document.getElementById('sm-legend').innerHTML=MK_LEGEND_STOCK;
+    document.getElementById('sm-title').textContent=SMK.name+'（'+String(code).split('.').pop()+'）';
+    document.getElementById('sm-sub').textContent='明细日期 '+date+' · 近 '+(w.end-w.start)+' 根日线';
+    const smr=document.getElementById('stockmodal').getBoundingClientRect();
+    const im=document.getElementById('minkmodal');
+    if(im.classList.contains('open')){
+      const ir=im.getBoundingClientRect();
+      if(ir.right>smr.left-10) im.style.left=Math.max(8,Math.round(smr.left-12-ir.width))+'px';
+    }
+    requestAnimationFrame(()=>drawMiniKline(SMK));
+  };
+  if(KLINES.bars[code]){show();return;}
+  ensureKline(code).then(ok=>{
+    if(!ok){if(seq===window.__SMK_SEQ) showToast('该股无日线数据',2500);return;}
+    show();
+  });
+}
+function openIndexKline(metric,date){
+  const code=SENT_METRIC_INDEX[metric];
+  if(!code)return;
+  const rows=IDXKLINES.bars[code], all=IDXKLINES.dates;
+  if(!rows||!all||!all.length){showToast('该指数无日线数据',2500);return;}
+  const w=miniWindow(IDXKLINES,date);
+  placeMiniModal(MK_UI,'center');
+  MK={ui:MK_UI,kind:'index',code,metric,name:IDXKLINES.names[code]||code,date,selDate:date,
+      start:w.start,end:w.end,hover:-1};
+  document.getElementById('mk-legend').innerHTML=
+    '<span>通达信官方指数日线 · 红涨绿跌 · 成交量</span><span>点击某日柱线展开该指数当日个股明细</span>';
+  document.getElementById('mk-title').textContent=MK.name+'（'+code+'）';
+  document.getElementById('mk-sub').textContent='点击柱线查看当日个股 · 近 '+(w.end-w.start)+' 根日线';
+  renderSentDetail(null,date);
+  requestAnimationFrame(()=>drawMiniKline(MK));
+}
+function closeMiniKline(){
+  MK=null; document.getElementById('minkmodal').classList.remove('open');
+  document.getElementById('mk-hover').style.display='none';
+  renderSentDetail(null,'');
+}
+function closeStockKline(){
+  SMK=null; document.getElementById('stockmodal').classList.remove('open');
+  document.getElementById('sm-hover').style.display='none';
+}
+function drawMiniKline(st){
+  if(!st)return;
+  const c=document.getElementById(st.ui.canvas);
+  const W=c.clientWidth||660,H=c.clientHeight||330,dpr=window.devicePixelRatio||1;
+  c.width=Math.round(W*dpr);c.height=Math.round(H*dpr);
+  const g=c.getContext('2d');g.setTransform(dpr,0,0,dpr,0,0);
+  g.clearRect(0,0,W,H);
+  const src=st.kind==='index'?IDXKLINES:KLINES;
+  const dates=src.dates.slice(st.start,st.end), rows=src.bars[st.code].slice(st.start,st.end);
+  const padL=46,padR=10,padT=10,padB=12,volH=Math.round(H*0.18);
+  const volTop=H-padB-14-volH, priceH=Math.max(60,volTop-padT-8);
+  const slot=(W-padL-padR)/Math.max(1,dates.length);
+  let mn=Infinity,mx=-Infinity,vmx=0;
+  rows.forEach(r=>{if(!r)return;
+    [1,2,3,6,7,8].forEach(i=>{const v=r[i];if(v!==null&&v!==undefined){if(v<mn)mn=v;if(v>mx)mx=v;}});
+    if(r[4]!==null&&r[4]!==undefined&&r[4]>vmx)vmx=r[4];});
+  if(!isFinite(mn)||!isFinite(mx)){mn=0;mx=1;}
+  const pad=(mx-mn)*0.06||1;mn-=pad;mx+=pad;
+  const py=v=>padT+(mx-v)/(mx-mn)*priceH;
+  const vy=v=>volTop+volH-(vmx?v/vmx*volH:0);
+  g.strokeStyle='#e6edf4';g.lineWidth=1;
+  for(let i=0;i<=4;i++){const y=padT+priceH*i/4;g.beginPath();g.moveTo(padL,y);g.lineTo(W-padR,y);g.stroke();
+    g.fillStyle='#7b8b9c';g.font='10px sans-serif';g.textAlign='right';
+    g.fillText((mx-(mx-mn)*i/4).toFixed(2),padL-4,y+3);}
+  g.strokeStyle='#d3dde7';g.beginPath();g.moveTo(padL,volTop);g.lineTo(W-padR,volTop);g.stroke();
+  const di=dates.indexOf(st.kind==='index'?st.selDate:st.date);
+  if(di>=0){g.save();g.setLineDash([4,3]);g.strokeStyle='#d98a2b';g.lineWidth=1;
+    const x=padL+(di+0.5)*slot;g.beginPath();g.moveTo(x,padT);g.lineTo(x,volTop+volH);g.stroke();g.restore();}
+  const bw=Math.max(2,Math.min(10,slot*0.62));
+  rows.forEach((r,i)=>{if(!r)return;
+    const x=padL+(i+0.5)*slot, up=r[3]>=r[0], col=up?'#d94f3d':'#2f9e5a';
+    if(r[4]!==null&&r[4]!==undefined){g.fillStyle=col;g.globalAlpha=0.55;
+      g.fillRect(x-bw/2,vy(r[4]),bw,volTop+volH-vy(r[4]));g.globalAlpha=1;}
+    g.strokeStyle=col;g.fillStyle=col;g.lineWidth=1;
+    g.beginPath();g.moveTo(x,py(r[1]));g.lineTo(x,py(r[2]));g.stroke();
+    const y1=py(r[0]),y2=py(r[3]);g.fillRect(x-bw/2,Math.min(y1,y2),bw,Math.max(1.5,Math.abs(y2-y1)));
+  });
+  if(st.kind!=='index') [[6,'#d98a2b'],[7,'#3b82c4'],[8,'#8e5cc0']].forEach(([idx,col])=>{
+    g.strokeStyle=col;g.lineWidth=1.2;g.beginPath();let started=false;
+    rows.forEach((r,i)=>{const v=r&&r[idx];
+      if(v===null||v===undefined){started=false;return;}
+      const x=padL+(i+0.5)*slot,y=py(v);
+      if(!started){g.moveTo(x,y);started=true;}else g.lineTo(x,y);});
+    g.stroke();
+  });
+  g.fillStyle='#7b8b9c';g.font='10px sans-serif';g.textAlign='center';
+  const step=Math.max(1,Math.ceil(dates.length/8));
+  dates.forEach((d,i)=>{if(i%step!==0&&i!==dates.length-1)return;
+    g.fillText(d.slice(5),padL+(i+0.5)*slot,H-padB);});
+  if(st.hover>=0&&st.hover<dates.length){
+    const x=padL+(st.hover+0.5)*slot;g.save();g.setLineDash([3,3]);g.strokeStyle='#5a7085';
+    g.beginPath();g.moveTo(x,padT);g.lineTo(x,volTop+volH);g.stroke();g.restore();
+  }
+  st.geom={padL,padR,slot,W,H,dates,rows};
+}
 function hideTip(){document.getElementById('tip').style.display='none';}
 function showTip(ev){
   const td=ev.target.closest('td.desc.has-reason');
@@ -3488,6 +4115,7 @@ function initData(d){
     d.meta.cycle_count+' 个跟踪周期 · 涨停归因 '+d.meta.reason_hits+' 处 · 生成于 '+d.meta.generated_at;
   updateCutoffMeta();
   render();
+  syncPoolBtn();
 }
 
 loadOrder();
@@ -3583,10 +4211,25 @@ function openMonthPop(anchor){
     if(!months.includes(m)) months.push(m);
   });
   const cur=(document.getElementById('start-date').value||'').slice(0,7);
-  pop.innerHTML='<div class="tagpop-title">选择月份（显示起始跳到该月首日）</div>'+
+  pop.innerHTML='<div class="tagpop-title">选择月份（显示范围跳转到该月）</div>'+
     '<div class="month-grid">'+months.map(m=>'<button data-month="'+m+'"'+
       (m===cur?' class="active"':'')+' title="'+m+'-01">'+m+'</button>').join('')+'</div>';
   placeTagPop(pop,anchor);
+}
+function setMonthRange(m){
+  if(!DATA) return;
+  const cut=effectiveCutoff();
+  const ds=DATA.meta.dates.filter(d=>(!cut||d<=cut)&&d.slice(0,7)===m);
+  if(!ds.length) return;
+  const sd=document.getElementById('start-date'), ed=document.getElementById('end-date');
+  const beforeS=sd.value, beforeE=ed.value;
+  sd.value=ds[0]; ed.value=ds[ds.length-1];
+  constrainDates();
+  if(sd.value===beforeS && ed.value===beforeE) return;
+  hideTip();
+  if(sd.value!==beforeS) pushOp({type:'start_date_set', value:sd.value});
+  if(ed.value!==beforeE) pushOp({type:'end_date_set', value:ed.value});
+  render();
 }
 document.getElementById('start-date').addEventListener('change',e=>setStartDate(e.target.value));
 document.getElementById('end-date').addEventListener('change',e=>setEndDate(e.target.value));
@@ -3594,7 +4237,7 @@ document.getElementById('month-btn').addEventListener('click',e=>openMonthPop(e.
 document.getElementById('month-pop').addEventListener('click',e=>{
   const b=e.target.closest('button[data-month]'); if(!b) return;
   closeTagPops();
-  setStartDate(b.dataset.month+'-01');
+  setMonthRange(b.dataset.month);
 });
 document.querySelectorAll('.date-range button[data-range]').forEach(b=>b.addEventListener('click',()=>{
   if(!DATA)return;
@@ -3732,6 +4375,138 @@ document.getElementById('st-toggle').addEventListener('click',()=>{
   syncStToggle();
   pushOp({type:'hide_st_set', value:HIDE_ST});
   render();
+  if(document.getElementById('poolmodal').classList.contains('open')) renderPoolModal();
+});
+function toggleSentiment(date){
+  if(SENT_OPEN&&SENT_DATE===date){
+    SENT_OPEN=false; SENT_FOLLOW_RANGE=true; closeStockKline(); closeMiniKline(); render(); return;
+  }
+  SENT_DATE=date; SENT_FOLLOW_RANGE=false; SENT_OPEN=true; SENT_DETAIL=null;
+  render();
+  document.getElementById('wrap').scrollTop=0;
+}
+document.getElementById('wrap').addEventListener('click',e=>{
+  const th=e.target.closest('th.col-date'); if(!th) return;
+  const d=th.dataset.sentDate; if(!d) return;
+  toggleSentiment(d);
+});
+document.getElementById('sent-panel').addEventListener('click',e=>{
+  const dt=e.target.closest('th.st-date');
+  if(dt){
+    const d=dt.dataset.sentDate;
+    if(d===SENT_DATE){SENT_OPEN=false;SENT_FOLLOW_RANGE=true;closeStockKline();closeMiniKline();render();return;}
+    SENT_DATE=d;SENT_FOLLOW_RANGE=false;renderSentiment();return;
+  }
+  const td=e.target.closest('td.st-val.has-kline'); if(!td) return;
+  openIndexKline(td.dataset.metric,td.dataset.date);
+});
+document.getElementById('mk-detail').addEventListener('click',e=>{
+  const chip=e.target.closest('.sent-chip'); if(!chip||!chip.dataset.code) return;
+  openMiniKline(chip.dataset.code,chip.dataset.date||SENT_DATE);
+});
+document.getElementById('mk-close').addEventListener('click',closeMiniKline);
+document.getElementById('sm-close').addEventListener('click',closeStockKline);
+function bindModalDrag(modalId,headId){
+  const modal=document.getElementById(modalId),head=document.getElementById(headId);
+  let drag=null;
+  head.addEventListener('mousedown',e=>{
+    if(e.target.closest('.mk-close')) return;
+    const r=modal.getBoundingClientRect();
+    drag={x:e.clientX,y:e.clientY,l:r.left,t:r.top}; e.preventDefault();
+  });
+  document.addEventListener('mousemove',e=>{
+    if(!drag) return;
+    modal.style.left=Math.max(0,Math.min(innerWidth-120,drag.l+e.clientX-drag.x))+'px';
+    modal.style.top=Math.max(0,Math.min(innerHeight-40,drag.t+e.clientY-drag.y))+'px';
+  });
+  document.addEventListener('mouseup',()=>{drag=null;});
+}
+bindModalDrag('minkmodal','mk-drag');
+bindModalDrag('stockmodal','sm-drag');
+document.getElementById('mk-canvas').addEventListener('click',e=>{
+  if(!MK||MK.kind!=='index'||!MK.geom) return;
+  const G=MK.geom,r=e.currentTarget.getBoundingClientRect(),x=e.clientX-r.left;
+  const idx=Math.floor((x-G.padL)/G.slot);
+  if(idx<0||idx>=G.dates.length) return;
+  MK.selDate=G.dates[idx];
+  renderSentDetail(SENT_METRIC_DETAIL[MK.metric],MK.selDate);
+  drawMiniKline(MK);
+});
+function bindMiniHover(canvasId,getState){
+  const cv=document.getElementById(canvasId);
+  cv.addEventListener('mousemove',e=>{
+    const st=getState(); if(!st||!st.geom) return;
+    const G=st.geom,r=e.currentTarget.getBoundingClientRect(),x=e.clientX-r.left;
+    const idx=Math.floor((x-G.padL)/G.slot),tip=document.getElementById(st.ui.hover);
+    if(idx<0||idx>=G.dates.length){st.hover=-1;tip.style.display='none';drawMiniKline(st);return;}
+    st.hover=idx;const b=G.rows[idx];
+    if(!b){tip.style.display='none';drawMiniKline(st);return;}
+    const f=v=>(v===null||v===undefined)?'—':Number(v).toFixed(2);
+    let body=G.dates[idx]+' 开'+f(b[0])+' 高'+f(b[1])+' 低'+f(b[2])+' 收'+f(b[3]);
+    if(st.kind==='index'){
+      body+='<br>量'+((b[4]===null||b[4]===undefined)?'—':b[4].toLocaleString('zh-CN'))+' · 点击展开当日个股';
+    }else{
+      const pct=(b[5]===null||b[5]===undefined)?'':(' <b style="color:'+(b[5]>0?'#ff9c8f':b[5]<0?'#8be0a5':'#cbd5e1')+'">'+(b[5]>0?'+':'')+Number(b[5]).toFixed(2)+'%</b>');
+      body+=pct+'<br>量'+((b[4]===null||b[4]===undefined)?'—':b[4].toLocaleString('zh-CN'))+
+        ' · MA5 '+f(b[6])+' MA10 '+f(b[7])+' MA20 '+f(b[8]);
+    }
+    tip.innerHTML=body;
+    tip.style.display='block';
+    tip.style.left=Math.min(Math.max(6,G.W-280),Math.max(6,x+10))+'px'; tip.style.top='34px';
+    drawMiniKline(st);
+  });
+  cv.addEventListener('mouseleave',()=>{
+    const st=getState(); if(!st) return;
+    st.hover=-1; document.getElementById(st.ui.hover).style.display='none'; drawMiniKline(st);
+  });
+}
+bindMiniHover('mk-canvas',()=>MK);
+bindMiniHover('sm-canvas',()=>SMK);
+document.getElementById('pool-btn').addEventListener('click',openPoolModal);
+document.getElementById('pool-close').addEventListener('click',closePoolModal);
+document.getElementById('poolmodal').addEventListener('mousedown',e=>{
+  if(e.target.id==='poolmodal') closePoolModal();
+});
+[['pos','正反馈池'],['neg','负反馈池']].forEach(pair=>{
+  const key=pair[0], label=pair[1];
+  document.getElementById('pool-'+key+'-copy').addEventListener('click',async()=>{
+    const cv=document.getElementById('pool-canvas-'+key);
+    try{
+      if(!navigator.clipboard||!navigator.clipboard.write||typeof ClipboardItem==='undefined') throw new Error('unsupported');
+      const blob=await new Promise(res=>cv.toBlob(res,'image/png'));
+      if(!blob) throw new Error('no blob');
+      await navigator.clipboard.write([new ClipboardItem({'image/png':blob})]);
+      showToast('已复制'+label+'图片');
+    }catch(e){
+      showToast('当前环境不支持直接复制图片，请点「下载图片」或右键另存图片',4800);
+    }
+  });
+  document.getElementById('pool-'+key+'-download').addEventListener('click',()=>{
+    const cv=document.getElementById('pool-canvas-'+key);
+    const a=document.createElement('a');
+    a.download='在池股票_'+label+'_'+(DATA&&DATA.meta?DATA.meta.data_end:'')+'.png';
+    a.href=cv.toDataURL('image/png');
+    document.body.appendChild(a); a.click(); a.remove();
+    showToast('已下载'+label+'图片');
+  });
+});
+document.getElementById('pool-copy-text').addEventListener('click',async()=>{
+  const sec=poolSections();
+  const txt=poolNamesText();
+  let ok=false;
+  try{
+    if(navigator.clipboard&&navigator.clipboard.writeText){
+      await navigator.clipboard.writeText(txt); ok=true;
+    }
+  }catch(e){}
+  if(!ok){
+    const ta=document.createElement('textarea');
+    ta.value=txt; ta.style.position='fixed'; ta.style.left='-9999px';
+    document.body.appendChild(ta); ta.focus(); ta.select();
+    try{ok=document.execCommand('copy');}catch(e){ok=false;}
+    ta.remove();
+  }
+  showToast(ok?('已复制正反馈 '+sec.pos.length+' 只、负反馈 '+sec.neg.length+' 只股票名称'):'复制失败，请使用对应池的「复制图片」或「下载图片」',ok?2600:4500);
 });
 document.getElementById('order-reset').addEventListener('click',()=>{
   if(!DATA) return;
@@ -3804,9 +4579,9 @@ document.getElementById('kcanvas').addEventListener('mouseleave',()=>{
   if(KSTATE){KSTATE.hover=-1;} hideKTip(); drawKline();
 });
 document.addEventListener('click',e=>{if(!e.target.closest('td.desc.has-reason'))hideTip();});
-document.addEventListener('keydown',e=>{if(e.key==='Escape'){hideTip();if(KSTATE)closeKline();closeChangelog();closeTagPops();}});
+document.addEventListener('keydown',e=>{if(e.key==='Escape'){hideTip();if(KSTATE)closeKline();if(SMK)closeStockKline();if(MK)closeMiniKline();closeChangelog();closePoolModal();closeTagPops();}});
 document.getElementById('wrap').addEventListener('scroll',hideTip);
-window.addEventListener('resize',()=>{hideTip();closeTagPops();if(KSTATE)drawKline();});
+window.addEventListener('resize',()=>{hideTip();closeTagPops();if(KSTATE)drawKline();if(MK)drawMiniKline(MK);if(SMK)drawMiniKline(SMK);});
 renderChangelog();
 function scheduleFileWrite(){
   if(FILE_HANDLE&&FILE_PERMISSION==='granted'){
@@ -4024,9 +4799,11 @@ def build_html(payload: dict, record: dict | None = None,
     title = f"{meta['data_start']}_{meta['data_end']}"
     changelog_json = _js_json(CHANGELOG)
     record_json = _js_json(record or {})
-    scripts = "<script>window.__DASH_CHUNKS__=[];</script>\n" + "\n".join(
-        f'<script src="{html.escape(p, quote=True)}"></script>'
-        for p in (data_scripts or []))
+    scripts = ("<script>window.__DASH_CHUNKS__=[];window.__DASH_KLINES__=[];"
+               "window.__DASH_INDEX_KLINES__=[];</script>\n"
+               + "\n".join(
+                   f'<script src="{html.escape(p, quote=True)}"></script>'
+                   for p in (data_scripts or [])))
     return (HTML_TEMPLATE
             .replace("__DATA_SCRIPTS__", scripts)
             .replace("__TITLE__", html.escape(title))
@@ -4052,10 +4829,29 @@ def main() -> None:
         if legacy.exists():
             legacy.unlink()
     chunks = _write_data_chunks(payload, out_dir)
-    (out_dir / html_name).write_text(build_html(payload, record, chunks), encoding="utf-8")
+    sentiment, daily_raw, idx_dates = build_sentiment(
+        payload, start_date=payload["meta"]["data_start"],
+        end_date=args.end_date or None, return_raw=True)
+    write_sentiment_js(sentiment, out_dir / "data" / "daily_sentiment.js")
+    detail_dates: dict[str, set[str]] = {}
+    for d, it in sentiment["items"].items():
+        for rows in it["details"].values():
+            for r in rows:
+                detail_dates.setdefault(r[0], set()).add(d)
+    detail_codes = set(detail_dates)
+    kline_data = build_mini_klines(daily_raw, idx_dates, sentiment["dates"],
+                                   detail_codes, load_names(payload),
+                                   detail_dates=detail_dates)
+    kline_chunks = write_kline_chunks(kline_data, out_dir / "data")
+    index_kline = build_index_klines(sentiment["dates"], idx_dates)
+    write_index_kline_js(index_kline, out_dir / "data" / "index_kline.js")
+    (out_dir / html_name).write_text(
+        build_html(payload, record,
+                   chunks + ["data/daily_sentiment.js", "data/kline_manifest.js",
+                             "data/index_kline.js"]), encoding="utf-8")
     print(f"输出目录：{out_dir}")
     print(f"  HTML：{out_dir / html_name}（不含日线数据，双击即可打开）")
-    print(f"  日线数据：{out_dir / 'data'}（{len(chunks)} 个分块脚本，打开 HTML 时按块加载）")
+    print(f"  日线数据：{out_dir / 'data'}（{len(chunks)} 个主分块 + {len(kline_chunks)} 个明细K线分块（按需加载）+ 情绪数据与指数K线，打开 HTML 时按块加载）")
     rec_state = record.get("state") or {}
     print(f"  操作记录：{out_dir / RECORD_FILE_NAME}（已内嵌 {len(record.get('history') or [])} 条历史，"
           f"标签 {len(rec_state.get('tags') or {})} 个，排序 {len(rec_state.get('order') or [])} 条）")
